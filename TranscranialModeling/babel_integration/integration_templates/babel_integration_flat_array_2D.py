@@ -129,14 +129,14 @@ class BabelFTD_Simulations(BabelFTD_Simulations_BASE):
                         dtype=mesh.Mesh.dtype,
                     )
                 )
-                for i, f in enumerate(self._SIM_SETTINGS._Tx["FaceDisplay"]):
-                    TxStl.vectors[i * 2][0] = TxVert[f[0], :]
-                    TxStl.vectors[i * 2][1] = TxVert[f[1], :]
-                    TxStl.vectors[i * 2][2] = TxVert[f[3], :]
-
-                    TxStl.vectors[i * 2 + 1][0] = TxVert[f[1], :]
-                    TxStl.vectors[i * 2 + 1][1] = TxVert[f[2], :]
-                    TxStl.vectors[i * 2 + 1][2] = TxVert[f[3], :]
+                Faces = np.asarray(self._SIM_SETTINGS._Tx["FaceDisplay"])
+                if Faces.shape[0] > 0:
+                    TxStl.vectors[0::2, 0] = TxVert[Faces[:, 0], :]
+                    TxStl.vectors[0::2, 1] = TxVert[Faces[:, 1], :]
+                    TxStl.vectors[0::2, 2] = TxVert[Faces[:, 3], :]
+                    TxStl.vectors[1::2, 0] = TxVert[Faces[:, 1], :]
+                    TxStl.vectors[1::2, 1] = TxVert[Faces[:, 2], :]
+                    TxStl.vectors[1::2, 2] = TxVert[Faces[:, 3], :]
 
                 bdir = os.path.dirname(self._MASKFNAME)
                 TxStl.save(bdir + os.sep + prefix + "Tx.stl")
@@ -402,14 +402,14 @@ class SimulationConditions(SimulationConditionsBASE):
         )
         nSource = 1
         for i, j in zip(SourceMaskIND[0], SourceMaskIND[1]):
-            SourceMask[i, j] = nSource
             u0 = self._SourceMapRayleigh[i, j]
             # we recover amplitude and phase from Rayleigh field
             PulseSource[nSource - 1, :] = np.abs(u0) * np.sin(
                 2 * np.pi * self._Frequency * TimeVectorSource + np.angle(u0)
             )
-            PulseSource[nSource - 1, : int(ramp_length_points)] *= ramp
             nSource += 1
+        SourceMask[SourceMaskIND[0], SourceMaskIND[1]] = np.arange(1, nSource)
+        PulseSource[: nSource - 1, : int(ramp_length_points)] *= ramp
         self._SourceMap[:, :, LocZ] = SourceMask
 
         self._PulseSource = PulseSource

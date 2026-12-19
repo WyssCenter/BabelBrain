@@ -44,7 +44,6 @@ import json
 from ThermalModeling.CalculateTemperatureEffects import GetThermalOutName
 from BabelViscoFDTD.H5pySimple import ReadFromH5py, SaveToH5py
 from .CalculateThermalProcess import CalculateThermalProcess
-import pandas as pd
 import platform
 import nibabel
 
@@ -1407,6 +1406,7 @@ class Babel_Thermal(QWidget):
 
     @Slot()
     def ExportSummary(self):
+        import pandas as pd
         if 'BABEL_PYTEST' not in os.environ:
             DefaultPath=os.path.split(self._MainApp.Config['T1W'])[0]
             outCSV=QFileDialog.getSaveFileName(self,"Select export CSV file",DefaultPath,"csv (*.csv)")[0]

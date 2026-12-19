@@ -1145,7 +1145,9 @@ class SimulationConditionsBASE(object):
                 zfRezero=zfield+ZReZero
                 zf2=zfRezero/ZConeLimit
                 Zffs=[zf2]
-                xpp,ypp,zpp=np.meshgrid(xf2**2,yf2**2,zf2,indexing='ij')
+                xpp=(xf2**2).reshape(-1,1,1)
+                ypp=(yf2**2).reshape(1,-1,1)
+                zpp=np.reshape(zf2,(1,1,-1))
                 #we select the cone on the incident field
                 RegionMap=((xpp+ypp)<=1.0) &\
                           (zpp>= 0) & (zpp <=1.0)
@@ -1153,7 +1155,9 @@ class SimulationConditionsBASE(object):
                     Xffs.append(np.abs(xf2-EX/RadiusFace))
                     Yffs.append(np.abs(yf2-EY/RadiusFace))
                     Zffs.append(zf2)
-                    xpp2,ypp2,zpp2=np.meshgrid(Xffs[-1]**2, Yffs[-1]**2,zf2,indexing='ij')
+                    xpp2=(Xffs[-1]**2).reshape(-1,1,1)
+                    ypp2=(Yffs[-1]**2).reshape(1,-1,1)
+                    zpp2=np.reshape(zf2,(1,1,-1))
                     RegionMap=(RegionMap)|\
                         ((xpp2+ypp2)<=1.0) &\
                           (zpp2 >= 0) & (zpp <=1.0)  

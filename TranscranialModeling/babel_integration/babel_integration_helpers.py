@@ -21,10 +21,8 @@ from concurrent.futures import ThreadPoolExecutor
 import h5py
 import nibabel
 import numpy as np
-import pandas as pd
 import scipy
 import SimpleITK as sitk
-from scipy import interpolate
 
 from BabelViscoFDTD.H5pySimple import ReadFromH5py
 
@@ -48,15 +46,24 @@ _IS_MAC = platform.system() == 'Darwin'
 
 DbToNeper=1/(20*np.log10(np.exp(1)))
 
-_MapPichardo = ReadFromH5py(os.path.join(bundle_root(__file__), 'MapPichardo.h5'))
-if scipy.__version__>"1.14.0":
-    interp2d=interpolate.RectBivariateSpline
-    _PichardoSOS=interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapSoS'],kx=1,ky=1)
-    _PichardoAtt=interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapAtt'],kx=1,ky=1)
-else:
-    interp2d=interpolate.interp2d
-    _PichardoSOS=interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapSoS'])
-    _PichardoAtt=interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapAtt'])
+_PichardoInterp=None
+_PichardoLock=threading.Lock()
+
+def _GetPichardoInterp():
+    global _PichardoInterp
+    with _PichardoLock:
+        if _PichardoInterp is None:
+            from scipy import interpolate
+            _MapPichardo = ReadFromH5py(os.path.join(bundle_root(__file__), 'MapPichardo.h5'))
+            if scipy.__version__>"1.14.0":
+                interp2d=interpolate.RectBivariateSpline
+                _PichardoInterp=(interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapSoS'],kx=1,ky=1),
+                                 interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapAtt'],kx=1,ky=1))
+            else:
+                interp2d=interpolate.interp2d
+                _PichardoInterp=(interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapSoS']),
+                                 interp2d(_MapPichardo['rho'], _MapPichardo['freq'], _MapPichardo['MapAtt']))
+    return _PichardoInterp
 
 def FitSpeedCorticalShear(frequency):
     #from Phys Med Biol. 2017 Aug 7; 62(17): 6938–6962. doi: 10.1088/1361-6560/aa7ccc 
@@ -515,6 +522,7 @@ def HUtoAttenuationWebb(hu, frequency, params=['GE','120','B','','0.5, 0.6']):
     lst_str_cols = ['Scanner','Energy','Kernel','Other','Res']
     dict_dtypes = {x : 'str'  for x in lst_str_cols}
 
+    import pandas as pd
     df = pd.read_csv(os.path.join(bundle_root(__file__), 'WebbHU_Att.csv'), keep_default_na=False, index_col=lst_str_cols, dtype=dict_dtypes)
     
     sel=df.loc[[params]]
@@ -542,6 +550,7 @@ def SpeedofSoundWebbDataset():
     lst_str_cols = ['Scanner','Energy','Kernel','Other','Res']
     dict_dtypes = {x : 'str'  for x in lst_str_cols}
 
+    import pandas as pd
     df = pd.read_csv(os.path.join(bundle_root(__file__), 'WebbHU_SoS.csv'), keep_default_na=False, index_col=lst_str_cols, dtype=dict_dtypes)
     return df
 
@@ -598,7 +607,7 @@ def DensityToLSOSPichardo(density, frequency):
     float or np.ndarray
         Longitudinal speed of sound (m/s).
     '''
-    return _PichardoSOS(density, frequency/1e6)
+    return _GetPichardoInterp()[0](density, frequency/1e6)
 
 def DensityToLAttPichardo(density, frequency):
     '''
@@ -616,7 +625,7 @@ def DensityToLAttPichardo(density, frequency):
     float or np.ndarray
         Longitudinal attenuation (Np/m).
     '''
-    return _PichardoAtt(density, frequency/1e6)
+    return _GetPichardoInterp()[1](density, frequency/1e6)
 
 def DensityToSSoSPichardo(density):
     '''
