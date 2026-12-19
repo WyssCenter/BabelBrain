@@ -294,6 +294,22 @@ def _CudaMarkPoints(cp,MaskGPU,Points,InvAffine):
             raise IndexError('point index out of bounds for mask of shape '+str(MaskGPU.shape))
         MaskGPU[I,J,K]=1
 
+def _BinaryErosion(Mask,iterations):
+    if VoxelizeFilter is not None and VoxelizeCOMPUTING_BACKEND=='CUDA':
+        import cupy as cp
+        from cupyx.scipy import ndimage as cndimage
+        Device=getattr(VoxelizeFilter,'__globals__',{}).get('ctx')
+        if not isinstance(Device,cp.cuda.Device):
+            Device=None
+        with (Device if Device is not None else contextlib.nullcontext()):
+            try:
+                return cndimage.binary_erosion(cp.asarray(Mask),iterations=iterations,brute_force=True).get()
+            except Exception as e:
+                print('GPU erosion failed, using CPU erosion instead:',e)
+            finally:
+                cp.get_default_memory_pool().free_all_blocks()
+    return ndimage.binary_erosion(Mask,iterations=iterations)
+
 def _CudaMasksFromPoints(skin_grid,skull_grid,csf_grid,InVAffineRot,baseaffineRot,Location,Device=None):
     import cupy as cp
     if not isinstance(Device,cp.cuda.Device):
@@ -670,9 +686,9 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     print('Final RMAT')
     print(RMat)
     
-    skin_mesh = S1_file_manager.load_file(skin_stl)
+    skin_mesh_full = S1_file_manager.load_file(skin_stl)
     #we intersect the skin region with a cone region oriented in the same direction as the acoustic beam
-    skin_mesh =DoIntersect(skin_mesh,Cone,bForceUseBlender=bForceUseBlender)
+    skin_mesh =DoIntersect(skin_mesh_full.copy(),Cone,bForceUseBlender=bForceUseBlender)
 
     #we obtain the list of Cartesian voxels inside the skin region intersected by the cone    
     with CodeTimer("CTS:L3:S1: voxelization ",unit='s'):
@@ -748,7 +764,8 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
 
     skull_mesh = S1_file_manager.load_file(skull_stl)
     csf_mesh = S1_file_manager.load_file(csf_stl)
-    skin_mesh = S1_file_manager.load_file(skin_stl)
+    skin_mesh = skin_mesh_full
+    del skin_mesh_full
 
     if bApplyBOXFOV:
         skull_mesh=DoIntersect(skull_mesh,BoxFOV,bForceUseBlender=bForceUseBlender)
@@ -1150,7 +1167,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     DegreeErosion=int(np.round(LineViewBone.sum()*(1-TrabecularProportion)))
     print('DegreeErosion',DegreeErosion)
     if DegreeErosion !=0:
-        Trabecula=ndimage.binary_erosion(BinMaskConformalSkullRot,iterations=DegreeErosion)
+        Trabecula=_BinaryErosion(BinMaskConformalSkullRot,DegreeErosion)
         FinalMask[Trabecula]=3 #trabecula
     else:
         print('*************'*4)

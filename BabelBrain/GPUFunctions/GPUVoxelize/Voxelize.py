@@ -29,6 +29,28 @@ def _popcount(words):
     return total
 
 
+_CudaScaleKernel=None
+
+def _NumpyUsesDoubleLoop(ufunc,scalar):
+    return ufunc(np.zeros(1,np.float32),scalar).dtype==np.float64
+
+def _CudaScalePoints(points_gpu,dxzy,origin):
+    global _CudaScaleKernel
+    if _CudaScaleKernel is None:
+        _CudaScaleKernel=clp.ElementwiseKernel(
+            'float32 p, raw float64 d, raw float64 o, raw int32 md, raw int32 mo',
+            'float32 q',
+            '''
+            int c = i % 3;
+            float a = __fadd_rn(p, 0.5f);
+            float b = md[c] ? __double2float_rn(__dmul_rn((double)a, d[c])) : __fmul_rn(a, __double2float_rn(d[c]));
+            q = mo[c] ? __double2float_rn(__dadd_rn((double)b, o[c])) : __fadd_rn(b, __double2float_rn(o[c]));
+            ''',
+            'babel_scale_points')
+    md=np.array([_NumpyUsesDoubleLoop(np.multiply,dxzy[c]) for c in range(3)],np.int32)
+    mo=np.array([_NumpyUsesDoubleLoop(np.add,origin[c]) for c in range(3)],np.int32)
+    return _CudaScaleKernel(points_gpu,clp.asarray(dxzy),clp.asarray(origin),clp.asarray(md),clp.asarray(mo))
+
 def calctotalpoints(gridsize,vtable):
     total = int(np.prod(np.array(gridsize, dtype=np.int64)))
     words = np.asarray(vtable).astype(np.uint32, copy=False).ravel()
@@ -273,13 +295,17 @@ def Voxelize(inputMesh,targetResolution=1333/500e3/6*0.75*1e3,GPUBackend='OpenCL
     globalcount = np.zeros(2, np.uint32)
     int_params = np.zeros(4, np.uint32)
     prev_start_ind = 0
+    ScaleD = np.asarray(dxzy)
+    ScaleO = np.asarray(r)[0]
+    bScaleOnGPU = ScaleD.dtype == np.float64 and ScaleO.dtype == np.float64 and ScaleD.shape == (3,) and ScaleO.shape == (3,)
 
     for point in range(0, totalGrid, step):
         num_points = min((totalGrid - point), step)
         logger.info(f"\nWorking on points {point} to {point + num_points} out of {totalGrid}")
 
         # Grab sections of data
-        points_section = np.zeros((points_section_size,3), np.float32)
+        if GPUBackend != 'CUDA':
+            points_section = np.zeros((points_section_size,3), np.float32)
 
         # Since we run into issues sending numbers larger than 32 bits due to buffer size restrictions,
         # we check the size here, send info to kernel, and create number there as workaround.
@@ -295,7 +321,7 @@ def Voxelize(inputMesh,targetResolution=1333/500e3/6*0.75*1e3,GPUBackend='OpenCL
         if GPUBackend == 'CUDA':
             with ctx:
                 # Move input data from host to device memory
-                points_section_gpu = clp.asarray(points_section)
+                points_section_gpu = clp.zeros((points_section_size,3),clp.float32)
                 globalcount_gpu = clp.asarray(globalcount)
                 int_params_gpu = clp.asarray(int_params)
 
@@ -318,9 +344,15 @@ def Voxelize(inputMesh,targetResolution=1333/500e3/6*0.75*1e3,GPUBackend='OpenCL
                     )
                 )
 
-                # Move kernel output data back to host memory
-                points_section = points_section_gpu.get()
                 globalcount = globalcount_gpu.get()
+                n_new_points = int(globalcount[0]) - prev_start_ind
+                if n_new_points > points_section_size or int(globalcount[0]) > Points.shape[0]:
+                    raise ValueError("Error running voxelization for specified parameters, suggest lowering PPW")
+                if n_new_points > 0:
+                    if bScaleOnGPU:
+                        _CudaScalePoints(points_section_gpu[:n_new_points],ScaleD,ScaleO).get(out=Points[prev_start_ind:int(globalcount[0]), :])
+                    else:
+                        points_section_gpu[:n_new_points].get(out=Points[prev_start_ind:int(globalcount[0]), :])
 
                 # Delete array references but keep the memory allocated in CuPy's pool for 
                 # next chunk to save time.
@@ -405,12 +437,13 @@ def Voxelize(inputMesh,targetResolution=1333/500e3/6*0.75*1e3,GPUBackend='OpenCL
 
             logger.info(f"globalcount: {globalcount}")
 
-        try:
-            n_new_points = int(globalcount[0]) - prev_start_ind
-            Points[prev_start_ind:int(globalcount[0]), :] = points_section[:n_new_points, :]
-        except Exception as e:
-            print(e)
-            raise ValueError("Error running voxelization for specified parameters, suggest lowering PPW")
+        if GPUBackend != 'CUDA':
+            try:
+                n_new_points = int(globalcount[0]) - prev_start_ind
+                Points[prev_start_ind:int(globalcount[0]), :] = points_section[:n_new_points, :]
+            except Exception as e:
+                print(e)
+                raise ValueError("Error running voxelization for specified parameters, suggest lowering PPW")
 
         prev_start_ind = int(globalcount[0])
         print('prev_start_ind', prev_start_ind)
@@ -420,13 +453,14 @@ def Voxelize(inputMesh,targetResolution=1333/500e3/6*0.75*1e3,GPUBackend='OpenCL
             f"Point extraction incomplete: "
             f"expected {totalPoints}, extracted {globalcount[0]}"
         )
-    Points[:,0]+=0.5
-    Points[:,1]+=0.5
-    Points[:,2]+=0.5
-    Points[:,0]*=dxzy[0]
-    Points[:,1]*=dxzy[1]
-    Points[:,2]*=dxzy[2]
-    Points[:,0]+=r[0,0]
-    Points[:,1]+=r[0,1]
-    Points[:,2]+=r[0,2]
+    if not (GPUBackend == 'CUDA' and bScaleOnGPU):
+        Points[:,0]+=0.5
+        Points[:,1]+=0.5
+        Points[:,2]+=0.5
+        Points[:,0]*=dxzy[0]
+        Points[:,1]*=dxzy[1]
+        Points[:,2]*=dxzy[2]
+        Points[:,0]+=r[0,0]
+        Points[:,1]+=r[0,1]
+        Points[:,2]+=r[0,2]
     return Points
