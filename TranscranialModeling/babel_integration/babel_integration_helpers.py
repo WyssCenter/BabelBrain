@@ -22,7 +22,6 @@ import h5py
 import nibabel
 import numpy as np
 import pandas as pd
-import pwlf
 import scipy
 import SimpleITK as sitk
 from scipy import interpolate
@@ -224,6 +223,7 @@ def DensityToHUBony(ct_in):
        [ 1.23490136e+03,  1.82000000e+03],
        [ 1.41901214e+03,  1.99000000e+03],
        [ 1.65990448e+03,  2.15000000e+03]])
+    import pwlf
     pwf=pwlf.PiecewiseLinFit(CTtoDensity[:,1],CTtoDensity[:,0])
     pwf.fit_with_breaks(CTtoDensity[:,1])
     return pwf.predict(ct_in)

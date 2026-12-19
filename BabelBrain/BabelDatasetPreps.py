@@ -7,6 +7,7 @@ ABOUT:
      last update   - Sep 30, 2022
 
 '''
+import contextlib
 import gc
 import os
 import platform
@@ -24,9 +25,7 @@ import numpy as np
 import numpy.linalg as npl
 import pandas as pd
 import pymeshfix
-import pyvista as pv
 import trimesh
-import vtk
 import yaml
 from histoprint import print_hist, text_hist
 from linetimer import CodeTimer
@@ -67,6 +66,7 @@ _IS_MAC = platform.system() == 'Darwin'
 def smooth(inputModel, method='Laplace', iterations=30, laplaceRelaxationFactor=0.5, taubinPassBand=0.1, boundarySmoothing=True):
     """Smoothes surface model using a Laplacian filter or Taubin's non-shrinking algorithm.
     """
+    import vtk
     if method == "Laplace":
       smoothing = vtk.vtkSmoothPolyDataFilter()
       smoothing.SetRelaxationFactor(laplaceRelaxationFactor)
@@ -81,6 +81,8 @@ def smooth(inputModel, method='Laplace', iterations=30, laplaceRelaxationFactor=
     return smoothing.GetOutput()
 
 def MaskToStl(binmask,affine):
+    import pyvista as pv
+    import vtk
     pvvol=pv.wrap(binmask.astype(np.float32))
     surface=pvvol.contour(isosurfaces=np.array([0.9]))
     
@@ -261,6 +263,79 @@ def ConvertMNItoSubjectSpace(M1_C,DataPath,T1Conformal_nii,bUseFlirt=True,PathSi
     print('MNI coordinates',M1_C)
     print('patient coordinates',subjectcoordinates)
     return subjectcoordinates
+
+_CudaAffineKernel=None
+
+def _CudaPointIndices(cp,Points,InvAffine,ChunkSize=1<<23):
+    global _CudaAffineKernel
+    if _CudaAffineKernel is None:
+        _CudaAffineKernel=cp.ElementwiseKernel(
+            'float32 x, float32 y, float32 z, raw float32 A',
+            'int64 ri, int64 rj, int64 rk',
+            '''
+            ri = (long long)rintf(__fmaf_rn(A[3], 1.0f, __fmaf_rn(A[2], z, __fmaf_rn(A[1], y, __fmul_rn(A[0], x)))));
+            rj = (long long)rintf(__fmaf_rn(A[7], 1.0f, __fmaf_rn(A[6], z, __fmaf_rn(A[5], y, __fmul_rn(A[4], x)))));
+            rk = (long long)rintf(__fmaf_rn(A[11], 1.0f, __fmaf_rn(A[10], z, __fmaf_rn(A[9], y, __fmul_rn(A[8], x)))));
+            ''',
+            'babel_affine_ijk')
+    InvAffineGPU=cp.asarray(np.ascontiguousarray(InvAffine[:3,:],dtype=np.float32))
+    nPoints=Points.shape[0]
+    for nStart in range(0,nPoints,ChunkSize):
+        XYZ=cp.asarray(Points[nStart:nStart+ChunkSize])
+        yield _CudaAffineKernel(XYZ[:,0],XYZ[:,1],XYZ[:,2],InvAffineGPU)
+
+def _CudaMarkPoints(cp,MaskGPU,Points,InvAffine):
+    for I,J,K in _CudaPointIndices(cp,Points,InvAffine):
+        inds=(I<MaskGPU.shape[0])&(J<MaskGPU.shape[1])&(K<MaskGPU.shape[2])
+        I=I[inds]
+        J=J[inds]
+        K=K[inds]
+        if bool(((I<-MaskGPU.shape[0])|(J<-MaskGPU.shape[1])|(K<-MaskGPU.shape[2])).any()):
+            raise IndexError('point index out of bounds for mask of shape '+str(MaskGPU.shape))
+        MaskGPU[I,J,K]=1
+
+def _CudaMasksFromPoints(skin_grid,skull_grid,csf_grid,InVAffineRot,baseaffineRot,Location,Device=None):
+    import cupy as cp
+    if not isinstance(Device,cp.cuda.Device):
+        Device=None
+    with (Device if Device is not None else contextlib.nullcontext()):
+        try:
+            return _CudaMasksOnDevice(cp,skin_grid,skull_grid,csf_grid,InVAffineRot,baseaffineRot.copy(),Location)
+        except cp.cuda.memory.OutOfMemoryError as e:
+            print('GPU masking ran out of memory, using CPU masking instead:',e)
+            return None
+        finally:
+            cp.get_default_memory_pool().free_all_blocks()
+
+def _CudaMasksOnDevice(cp,skin_grid,skull_grid,csf_grid,InVAffineRot,baseaffineRot,Location):
+    AffMin=None
+    for I,J,K in _CudaPointIndices(cp,skin_grid,InVAffineRot):
+        ChunkMin=np.array([int(I.min()),int(J.min()),int(K.min())])
+        AffMin=ChunkMin if AffMin is None else np.minimum(AffMin,ChunkMin)
+    NewOrig=baseaffineRot @np.array([AffMin[0],AffMin[1],AffMin[2],1]).reshape((4,1))
+    baseaffineRot[:,3]=NewOrig.flatten()
+    InVAffineRot=np.linalg.inv(baseaffineRot)
+    InVAffineRot=InVAffineRot.astype(skin_grid.dtype)
+    ALoc=np.ones((4,1),dtype=skin_grid.dtype)
+    ALoc[:3,0]=np.array(Location,dtype=skin_grid.dtype)
+    LocFocalPoint=np.array([int(v[0]) for v in next(_CudaPointIndices(cp,ALoc[:3,:].T.copy(),InVAffineRot))],np.int64)
+    AffMax=LocFocalPoint.copy()
+    for I,J,K in _CudaPointIndices(cp,skin_grid,InVAffineRot):
+        AffMax=np.maximum(AffMax,np.array([int(I.max()),int(J.max()),int(K.max())]))
+    SkinGPU=cp.zeros(tuple(AffMax+1),cp.int8)
+    for I,J,K in _CudaPointIndices(cp,skin_grid,InVAffineRot):
+        SkinGPU[I,J,K]=1
+    SkinGPU[int(LocFocalPoint[0]),int(LocFocalPoint[1]),int(LocFocalPoint[2])]=1
+    BinMaskConformalSkinRot=SkinGPU.get()
+    del SkinGPU
+    MaskGPU=cp.zeros(BinMaskConformalSkinRot.shape,cp.int8)
+    _CudaMarkPoints(cp,MaskGPU,skull_grid,InVAffineRot)
+    BinMaskConformalSkullRot=MaskGPU.get()
+    MaskGPU=cp.zeros(BinMaskConformalSkinRot.shape,cp.uint8)
+    _CudaMarkPoints(cp,MaskGPU,csf_grid,InVAffineRot)
+    BinMaskConformalCSFRot=MaskGPU.get()
+    del MaskGPU
+    return BinMaskConformalSkinRot,BinMaskConformalSkullRot,BinMaskConformalCSFRot,LocFocalPoint,InVAffineRot,baseaffineRot
 
 def DoIntersect(Mesh1,Mesh2,bForceUseBlender=False):
     # Fix broken meshes
@@ -744,62 +819,76 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     InVAffineRot=np.linalg.inv(baseaffineRot)
     InVAffineRot=InVAffineRot.astype(skin_grid.dtype)    
 
-    with CodeTimer("CTS:L3:S1: skin masking",unit='s'):
-        XYZ=skin_grid
-        XYZ=np.hstack((XYZ,np.ones((XYZ.shape[0],1),dtype=skin_grid.dtype))).T
-        #now we prepare the new dataset that is perpendicular to the cone direction
-        AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
-        NewOrig=baseaffineRot @np.array([AffIJK[:,0].min(),AffIJK[:,1].min(),AffIJK[:,2].min(),1]).reshape((4,1))
-        baseaffineRot[:,3]=NewOrig.flatten()
-        InVAffineRot=np.linalg.inv(baseaffineRot)
-        InVAffineRot=InVAffineRot.astype(skin_grid.dtype)
+    GPUMasks=None
+    if VoxelizeFilter is not None and VoxelizeCOMPUTING_BACKEND=='CUDA' and skin_grid.dtype==np.float32 and skull_grid.dtype==np.float32 and csf_grid.dtype==np.float32:
+        with CodeTimer("CTS:L3:S1: gpu masking",unit='s'):
+            GPUMasks=_CudaMasksFromPoints(skin_grid,skull_grid,csf_grid,InVAffineRot,baseaffineRot,Location,
+                                          Device=getattr(VoxelizeFilter,'__globals__',{}).get('ctx'))
+    if GPUMasks is not None:
+        BinMaskConformalSkinRot,BinMaskConformalSkullRot,BinMaskConformalCSFRot,LocFocalPoint,InVAffineRot,NewBaseAffine=GPUMasks
+        baseaffineRot[:,3]=NewBaseAffine[:,3]
+        del GPUMasks
+        del skin_grid
+        del skull_grid
+        del csf_grid
+        gc.collect()
+    else:
+        with CodeTimer("CTS:L3:S1: skin masking",unit='s'):
+            XYZ=skin_grid
+            XYZ=np.hstack((XYZ,np.ones((XYZ.shape[0],1),dtype=skin_grid.dtype))).T
+            #now we prepare the new dataset that is perpendicular to the cone direction
+            AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
+            NewOrig=baseaffineRot @np.array([AffIJK[:,0].min(),AffIJK[:,1].min(),AffIJK[:,2].min(),1]).reshape((4,1))
+            baseaffineRot[:,3]=NewOrig.flatten()
+            InVAffineRot=np.linalg.inv(baseaffineRot)
+            InVAffineRot=InVAffineRot.astype(skin_grid.dtype)
+            del AffIJK
+            ALoc=np.ones((4,1),dtype=skin_grid.dtype)
+            ALoc[:3,0]=np.array(Location,dtype=skin_grid.dtype)
+            XYZ=np.hstack((XYZ,ALoc))
+            AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
+            
+            LocFocalPoint=AffIJK[-1,:3]
+            
+            BinMaskConformalSkinRot=np.zeros(np.max(AffIJK,axis=0)[:3]+1,np.int8)
+            BinMaskConformalSkinRot[AffIJK[:,0],AffIJK[:,1],AffIJK[:,2]]=1
+
+        del XYZ
+        del skin_grid
+        gc.collect()
+
+        t0=time.time()
+        with CodeTimer("CTS:L3:S1: skull masking",unit='s'):
+            XYZ=skull_grid
+            XYZ=np.hstack((XYZ,np.ones((XYZ.shape[0],1),dtype=skull_grid.dtype))).T
+            AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
+            BinMaskConformalSkullRot=np.zeros_like(BinMaskConformalSkinRot)
+            inds=(AffIJK[:,0]<BinMaskConformalSkullRot.shape[0])&\
+                 (AffIJK[:,1]<BinMaskConformalSkullRot.shape[1])&\
+                 (AffIJK[:,2]<BinMaskConformalSkullRot.shape[2])
+            AffIJK=AffIJK[inds,:]
+            BinMaskConformalSkullRot[AffIJK[:,0],AffIJK[:,1],AffIJK[:,2]]=1
         del AffIJK
-        ALoc=np.ones((4,1),dtype=skin_grid.dtype)
-        ALoc[:3,0]=np.array(Location,dtype=skin_grid.dtype)
-        XYZ=np.hstack((XYZ,ALoc))
-        AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
-        
-        LocFocalPoint=AffIJK[-1,:3]
-        
-        BinMaskConformalSkinRot=np.zeros(np.max(AffIJK,axis=0)[:3]+1,np.int8)
-        BinMaskConformalSkinRot[AffIJK[:,0],AffIJK[:,1],AffIJK[:,2]]=1
+        del XYZ
+        del skull_grid
+        gc.collect()
 
-    del XYZ
-    del skin_grid
-    gc.collect()
+        with CodeTimer("CTS:L3:S1: csf masking",unit='s'):
+            XYZ=csf_grid
+            XYZ=np.hstack((XYZ,np.ones((XYZ.shape[0],1),dtype=csf_grid.dtype))).T
+            AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
+            BinMaskConformalCSFRot=np.zeros(BinMaskConformalSkinRot.shape,np.uint8)
+            inds=(AffIJK[:,0]<BinMaskConformalSkullRot.shape[0])&\
+                 (AffIJK[:,1]<BinMaskConformalSkullRot.shape[1])&\
+                 (AffIJK[:,2]<BinMaskConformalSkullRot.shape[2])
+            AffIJK=AffIJK[inds,:]
+            BinMaskConformalCSFRot[AffIJK[:,0],AffIJK[:,1],AffIJK[:,2]]=1
+       
+        del AffIJK
+        del XYZ
+        del csf_grid
+        gc.collect()
 
-    t0=time.time()
-    with CodeTimer("CTS:L3:S1: skull masking",unit='s'):
-        XYZ=skull_grid
-        XYZ=np.hstack((XYZ,np.ones((XYZ.shape[0],1),dtype=skull_grid.dtype))).T
-        AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
-        BinMaskConformalSkullRot=np.zeros_like(BinMaskConformalSkinRot)
-        inds=(AffIJK[:,0]<BinMaskConformalSkullRot.shape[0])&\
-             (AffIJK[:,1]<BinMaskConformalSkullRot.shape[1])&\
-             (AffIJK[:,2]<BinMaskConformalSkullRot.shape[2])
-        AffIJK=AffIJK[inds,:]
-        BinMaskConformalSkullRot[AffIJK[:,0],AffIJK[:,1],AffIJK[:,2]]=1
-    del AffIJK
-    del XYZ
-    del skull_grid
-    gc.collect()
-
-    with CodeTimer("CTS:L3:S1: csf masking",unit='s'):
-        XYZ=csf_grid
-        XYZ=np.hstack((XYZ,np.ones((XYZ.shape[0],1),dtype=csf_grid.dtype))).T
-        AffIJK=np.round(np.dot(InVAffineRot,XYZ)).astype(np.int64).T
-        BinMaskConformalCSFRot=np.zeros(BinMaskConformalSkinRot.shape,np.uint8)
-        inds=(AffIJK[:,0]<BinMaskConformalSkullRot.shape[0])&\
-             (AffIJK[:,1]<BinMaskConformalSkullRot.shape[1])&\
-             (AffIJK[:,2]<BinMaskConformalSkullRot.shape[2])
-        AffIJK=AffIJK[inds,:]
-        BinMaskConformalCSFRot[AffIJK[:,0],AffIJK[:,1],AffIJK[:,2]]=1
-   
-    del AffIJK
-    del XYZ
-    del csf_grid
-    gc.collect()
-    
     FinalMask=BinMaskConformalSkinRot
 
     #Now we deal if CT or ZTE has beegn given as input

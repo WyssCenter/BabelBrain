@@ -78,7 +78,6 @@ from GUIComponents.custom_transducer_dialog import CUSTOM_TRANSDUCER_PREFIX
 
 from Options.Options import AdvancedOptions, OptionalParams, ApplyAdvancedConfig
 from ClockDialog import ClockDialog
-from GUIComponents.nifti_viewer import NiftiViewerWindow
 from Utils.paths import resource_path
 from Telemetry.Telemetry import send_telemetry
 from datetime import datetime, timezone
@@ -771,8 +770,6 @@ class BabelBrain(QWidget):
         root_layout.addWidget(self.Widget)
 
         ## THIS WILL BE LOADED DYNAMICALLY in function of the active Tx
-        import BabelDatasetPreps as DataPreps
-
         from TranscranialModeling.babel_integration.babel_integration_helpers import GetSmallestSOS
         idimport = self.Config['TxModuleName']
         ibsub=idimport
@@ -1746,6 +1743,7 @@ class BabelBrain(QWidget):
     def OpenVTKVisualization(self):
          # --- create / re-create the VTK viewer ---
         if not hasattr(self,'_vtk_visualization'):
+            from GUIComponents.nifti_viewer import NiftiViewerWindow
             self._vtk_visualization = NiftiViewerWindow(trajectories=self.Config['ID'])
             self._vtk_visualization.resize(1580, 500)
             self._vtk_visualization.show()

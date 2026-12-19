@@ -15,10 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox,
                                QFileDialog, QLabel, QMessageBox, QStyle,
                                QVBoxLayout, QWidget)
 
-from Calibration.TxCalibration import RUN_FITTING_Process
-from Calibration.ViewResults import PlotViewerCalibration
 from ClockDialog import ClockDialog
-from PlanTUSViewer.RunPlanTUS import RUN_PLAN_TUS
 from Telemetry.TelemetryConsentDialog import (TELEMETRY_OFF,
                                               TelemetrySettingsWidget)
 # Important:
@@ -361,6 +358,7 @@ class AdvancedOptions(QDialog):
         """
         queue=Queue()
         self.CalQueue=queue
+        from Calibration.TxCalibration import RUN_FITTING_Process
         fieldWorkerProcess = Process(target=RUN_FITTING_Process, 
                                             args=(queue,
                                                 TxConfig,
@@ -423,6 +421,7 @@ class AdvancedOptions(QDialog):
                       sorted(glob(os.path.join(rootnamepath,'Plots-Acplanes*.pdf')))+\
                       [os.path.join(rootnamepath,'Plots-weight.pdf')]
 
+                from Calibration.ViewResults import PlotViewerCalibration
                 res=PlotViewerCalibration(files).exec()
                 if res==QDialog.Accepted:
                     calfile=os.path.join(rootnamepath,'CALIBRATION.h5')
@@ -603,6 +602,7 @@ class AdvancedOptions(QDialog):
         else:
             ID=OrigIDs[0]
             IDIndex=0
+        from PlanTUSViewer.RunPlanTUS import RUN_PLAN_TUS
         R=RUN_PLAN_TUS(self.parent(),self,ID,IDIndex)
         R.Execute()
     

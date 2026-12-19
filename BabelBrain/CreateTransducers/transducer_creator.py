@@ -23,10 +23,6 @@ from BabelViscoFDTD.tools.RayleighAndBHTE import (
 from jinja2 import Environment, FileSystemLoader
 from PySide6.QtWidgets import QDialog, QMessageBox, QVBoxLayout
 
-from CreateTransducers.transducer_verification_dialog import (
-    PlotWidget,
-    TransducerVerificationDialog,
-)
 from RunServerCalculation import RAYLEIGH_PLANTUS, RAYLEIGH_TEST, RunServerCalculation
 from TranscranialModeling.tx_geometries import shift_tx
 from Utils.custom_tx import register_template_aliases
@@ -1389,6 +1385,7 @@ class CustomTransducer:
         if self.geometry_type == "flat_array_2D":
             shift_tx(tx_data,-tx_data['elemcenter'][:,2].max())    
         
+        from CreateTransducers.transducer_verification_dialog import TransducerVerificationDialog
         user_verification_dialog = TransducerVerificationDialog(
             tx_data=tx_data,
             acoustic_data=acoustics_water_plot,
@@ -1869,6 +1866,7 @@ class CustomTransducer:
             dialog.resize(800, 500)
             layout = QVBoxLayout(dialog)
             layout.setContentsMargins(0, 0, 0, 0)
+            from CreateTransducers.transducer_verification_dialog import PlotWidget
             layout.addWidget(PlotWidget(canvas))
             canvas.draw()
             dialog.exec()

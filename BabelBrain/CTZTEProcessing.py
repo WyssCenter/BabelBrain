@@ -20,13 +20,11 @@ import numpy as np
 import scipy
 import SimpleITK as sitk
 from BabelViscoFDTD.H5pySimple import ReadFromH5py
-from Calibration.ViewResults import PlotViewerCalibration
 from linetimer import CodeTimer
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from nibabel import processing
 from nibabel.spaces import vox2out_vox
 from PySide6.QtWidgets import QDialog
-from scipy import signal
 from skimage.measure import label, regionprops
 
 # Artifact recording (see ArtifactIO.py); no-op unless BABEL_ARTIFACT_LOG is set.
@@ -421,6 +419,7 @@ def get_si_aligned_dimension(affine):
 
 def ConfirmPseudoCT(CTfname):
     basepath=os.path.split(CTfname)[0]
+    from Calibration.ViewResults import PlotViewerCalibration
     dialog = PlotViewerCalibration([basepath+os.sep+'pCT_histogram.pdf'],
                                    title="PseudoCT results",
                                    confirmText="Confirm pseudoCT",
@@ -559,6 +558,7 @@ def ConvertZTE_PETRA_pCT(InputT1,
 
             PeakDistance = int(PetraMRIPeakDistance/np.mean(np.diff(bins)))
 
+            from scipy import signal
             pks,_ = signal.find_peaks(hist_vals,distance=PeakDistance)
             locs = bins[pks]
             pks=hist_vals[pks]
