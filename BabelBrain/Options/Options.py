@@ -5,6 +5,7 @@ import time
 from functools import partial
 from glob import glob
 from multiprocessing import Process, Queue
+from Utils.worker_process import StartWorkerProcess
 
 import yaml
 from BabelViscoFDTD.H5pySimple import ReadFromH5py
@@ -369,7 +370,7 @@ class AdvancedOptions(QDialog):
         
         self.CalProcess=fieldWorkerProcess
         self.T0Cal=time.time()
-        fieldWorkerProcess.start()     
+        StartWorkerProcess(fieldWorkerProcess)     
         self.Caltimer.start(100)
         mainWindowCenter = self.geometry().center()
 

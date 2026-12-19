@@ -4,6 +4,7 @@ import os
 import sys
 import time
 from multiprocessing import Process,Queue
+from Utils.worker_process import StartWorkerProcess
 
 import numpy as np
 from BabelViscoFDTD.H5pySimple import ReadFromH5py
@@ -220,7 +221,7 @@ class RunAcousticSim(QObject):
             fieldWorkerProcess = Process(target=CalculateFieldProcess, 
                                         args=(queue,Target,self._mainApp.Config['TxSystem']),
                                         kwargs=kargs)
-            fieldWorkerProcess.start()      
+            StartWorkerProcess(fieldWorkerProcess)      
                 
             # progress.
             T0=time.time()

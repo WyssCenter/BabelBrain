@@ -7,6 +7,7 @@ import sys
 import time
 import traceback
 from multiprocessing import Process, Queue
+from Utils.worker_process import StartWorkerProcess
 from pathlib import Path
 
 import nibabel
@@ -341,7 +342,7 @@ class RUN_PLAN_TUS(QObject):
         
         self.CalProcess=fieldWorkerProcess
         self.T0Cal=time.time()
-        fieldWorkerProcess.start()     
+        StartWorkerProcess(fieldWorkerProcess)     
         self.CaltimerTUSPlan.start(100)
         mainWindowCenter = self.OptionsDlg.geometry().center()
 
@@ -368,7 +369,7 @@ class RUN_PLAN_TUS(QObject):
         
         self.CalProcess=fieldWorkerProcess
         self.T0Cal=time.time()
-        fieldWorkerProcess.start()     
+        StartWorkerProcess(fieldWorkerProcess)     
         self.CaltimerTUSPlan.start(100)
         mainWindowCenter = self.OptionsDlg.geometry().center()
 

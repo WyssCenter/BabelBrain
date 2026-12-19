@@ -19,6 +19,7 @@ import shutil
 import sys
 import time
 from multiprocessing import Process, Queue
+from Utils.worker_process import StartWorkerProcess
 from pathlib import Path
 import psutil
 import cpuinfo
@@ -2225,7 +2226,7 @@ class RunMaskGeneration(QObject):
                                          COMPUTING_BACKEND,
                                          deviceName),
                                     kwargs=kargs)
-        maskWorkerProcess.start()      
+        StartWorkerProcess(maskWorkerProcess)      
         # progress.
         T0=time.time()
         bNoError=True

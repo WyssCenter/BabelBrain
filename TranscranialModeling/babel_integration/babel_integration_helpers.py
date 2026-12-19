@@ -13,7 +13,10 @@ These are module-level utilities shared by all transducer-specific integration c
 import os
 import platform
 import subprocess
+import tempfile
+import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import h5py
 import nibabel
@@ -726,6 +729,30 @@ def make_affine_itk_friendly(affine, eps=1e-12, report=True):
         "max_rel_change_in_3x3": float(max_rel_change),
     }
 
+def _SitkImageFromNifti(nii_in):
+    data = np.asanyarray(nii_in.dataobj)
+    if data.ndim != 3 or data.dtype != np.float32 or nii_in.get_data_dtype() != np.float32:
+        return None
+    hdr = nii_in.header.copy()
+    hdr.set_data_shape((2, 2, 2))
+    ref_nii = nibabel.Nifti1Image(np.zeros((2, 2, 2), np.float32), nii_in.affine, header=hdr)
+    fd, ref_fn = tempfile.mkstemp(suffix='.nii')
+    os.close(fd)
+    try:
+        ref_nii.to_filename(ref_fn)
+        ref = sitk.ReadImage(ref_fn)
+    finally:
+        os.remove(ref_fn)
+    if ref.GetPixelID() != sitk.sitkFloat32:
+        return None
+    img = sitk.GetImageFromArray(np.ascontiguousarray(data.transpose(2, 1, 0)))
+    img.SetOrigin(ref.GetOrigin())
+    img.SetDirection(ref.GetDirection())
+    img.SetSpacing(ref.GetSpacing())
+    for key in ref.GetMetaDataKeys():
+        img.SetMetaData(key, ref.GetMetaData(key))
+    return img
+
 def SaveNiftiEnforcedISO(nii_in, fn):
     '''
     Save NIfTI image with isotropic voxel spacing using SimpleITK.
@@ -740,10 +767,19 @@ def SaveNiftiEnforcedISO(nii_in, fn):
     fn : str
         Output filename path.
     '''
-    fn_unc=fn.split('.gz')[0] #we save uncompressed for faster operation
-    nii_in.to_filename(fn_unc)
     newfn=fn.split('__.nii.gz')[0]+'.nii.gz'
     res = float(np.round(np.array(nii_in.header.get_zooms()).mean(),5))
+    try:
+        img = _SitkImageFromNifti(nii_in)
+    except Exception:
+        img = None
+    if img is not None:
+        img.SetSpacing([res,res,res])
+        sitk.WriteImage(img, newfn)
+        _rec_artifact(newfn)
+        return
+    fn_unc=fn.split('.gz')[0] #we save uncompressed for faster operation
+    nii_in.to_filename(fn_unc)
     try:
         pre=sitk.ReadImage(fn_unc)
         pre.SetSpacing([res,res,res])
@@ -770,6 +806,50 @@ def SaveNiftiEnforcedISO(nii_in, fn):
 
     _rec_artifact(newfn)
 
+
+class OrderedFileWriter(object):
+    def __init__(self, max_workers=4, max_pending=4):
+        self._pool = ThreadPoolExecutor(max_workers=max_workers)
+        self._slots = threading.BoundedSemaphore(max_pending)
+        self._last = {}
+        self._futures = []
+
+    def Submit(self, key, func, *args, **kwargs):
+        prev = self._last.get(key)
+
+        def run():
+            try:
+                if prev is not None:
+                    prev.result()
+                return func(*args, **kwargs)
+            finally:
+                self._slots.release()
+
+        self._slots.acquire()
+        try:
+            future = self._pool.submit(run)
+        except BaseException:
+            self._slots.release()
+            raise
+        self._last[key] = future
+        self._futures.append(future)
+        return future
+
+    def SaveNifti(self, nii_in, fn):
+        return self.Submit(fn.split('__.nii.gz')[0]+'.nii.gz', SaveNiftiEnforcedISO, nii_in, fn)
+
+    def ResaveNormalized(self, rpath, mask, bApplyOnlyMask=False):
+        return self.Submit(rpath, ResaveNormalized, rpath, mask, bApplyOnlyMask=bApplyOnlyMask)
+
+    def Wait(self, bRaise=True):
+        try:
+            for future in self._futures:
+                if bRaise:
+                    future.result()
+                else:
+                    future.exception()
+        finally:
+            self._pool.shutdown(wait=True)
 
 def ResaveNormalized(rpath, mask,bApplyOnlyMask=False):
     '''

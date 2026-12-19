@@ -606,6 +606,17 @@ class BabelFTD_Simulations_BASE(object):
 
     def Step10_GetResults(self,FILENAMES,subsamplingFactor=1,bMinimalSaving=False,bUseRayleighForWater=False,FILENAMESWater=None):
         ss=subsamplingFactor
+        writer=OrderedFileWriter()
+        try:
+            sname=self._Step10_GetResults(writer,FILENAMES,subsamplingFactor,bMinimalSaving,bUseRayleighForWater,FILENAMESWater)
+        except BaseException:
+            writer.Wait(bRaise=False)
+            raise
+        writer.Wait()
+        return sname
+
+    def _Step10_GetResults(self,writer,FILENAMES,subsamplingFactor=1,bMinimalSaving=False,bUseRayleighForWater=False,FILENAMESWater=None):
+        ss=subsamplingFactor
 
         RayleighWater,RayleighWaterOverlay,\
             FullSolutionPressure,\
@@ -621,11 +632,11 @@ class BabelFTD_Simulations_BASE(object):
 
         if bMinimalSaving==False and not bUseRayleighForWater:
             nii=nibabel.Nifti1Image(RayleighWaterOverlay[::ss,::ss,::ss].astype(np.float32),affine=affine)
-            SaveNiftiEnforcedISO(nii,FILENAMES['RayleighFreeWaterWOverlay__'])
+            writer.SaveNifti(nii,FILENAMES['RayleighFreeWaterWOverlay__'])
         
         if not bUseRayleighForWater: 
             nii=nibabel.Nifti1Image(RayleighWater[::ss,::ss,::ss].astype(np.float32),affine=affine)
-            SaveNiftiEnforcedISO(nii,FILENAMES['RayleighFreeWater__'])
+            writer.SaveNifti(nii,FILENAMES['RayleighFreeWater__'])
 
         [mx,my,mz]=np.where(MaskCalcRegions)
         locm=np.array([[mx[0],my[0],mz[0],1]]).T
@@ -639,44 +650,44 @@ class BabelFTD_Simulations_BASE(object):
         mz[-1]+=1
         if self._bDoRefocusing:
             nii=nibabel.Nifti1Image(FullSolutionPressureRefocus[::ss,::ss,::ss].astype(np.float32),affine=affine)
-            SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolutionRefocus__'])
+            writer.SaveNifti(nii,FILENAMES['FullElasticSolutionRefocus__'])
             nii=nibabel.Nifti1Image(FullSolutionPhaseRefocus[::ss,::ss,::ss].astype(np.float32),affine=affine)
-            SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolutionRefocusPhase__'])
+            writer.SaveNifti(nii,FILENAMES['FullElasticSolutionRefocusPhase__'])
             nii=nibabel.Nifti1Image(FullSolutionPressureRefocus[mx[0]:mx[-1],my[0]:my[-1],mz[0]:mz[-1]].astype(np.float32),affine=affineSub)
-            SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolutionRefocus_Sub__'])
-            ResaveNormalized(FILENAMES['FullElasticSolutionRefocus_Sub'],self._SkullMask)
+            writer.SaveNifti(nii,FILENAMES['FullElasticSolutionRefocus_Sub__'])
+            writer.ResaveNormalized(FILENAMES['FullElasticSolutionRefocus_Sub'],self._SkullMask)
             nii=nibabel.Nifti1Image(FullSolutionPhaseRefocus[mx[0]:mx[-1],my[0]:my[-1],mz[0]:mz[-1]].astype(np.float32),affine=affineSub)
-            SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolutionRefocusPhase_Sub__'])
-            ResaveNormalized(FILENAMES['FullElasticSolutionRefocusPhase_Sub'],self._SkullMask,bApplyOnlyMask=True)
+            writer.SaveNifti(nii,FILENAMES['FullElasticSolutionRefocusPhase_Sub__'])
+            writer.ResaveNormalized(FILENAMES['FullElasticSolutionRefocusPhase_Sub'],self._SkullMask,bApplyOnlyMask=True)
 
                 
         nii=nibabel.Nifti1Image(FullSolutionPressure[::ss,::ss,::ss].astype(np.float32),affine=affine)
-        SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolution__'])
+        writer.SaveNifti(nii,FILENAMES['FullElasticSolution__'])
 
         nii=nibabel.Nifti1Image(FullSolutionPhase[::ss,::ss,::ss].astype(np.float32),affine=affine)
-        SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolutionPhase__'])
+        writer.SaveNifti(nii,FILENAMES['FullElasticSolutionPhase__'])
         if bUseRayleighForWater:
             nii=nibabel.Nifti1Image(RayleighWater[::ss,::ss,::ss].astype(np.float32),affine=affine)
-            SaveNiftiEnforcedISO(nii,FILENAMESWater['FullElasticSolution__'])
+            writer.SaveNifti(nii,FILENAMESWater['FullElasticSolution__'])
             nii=nibabel.Nifti1Image(RayleighWaterPhase[::ss,::ss,::ss].astype(np.float32),affine=affine)
-            SaveNiftiEnforcedISO(nii,FILENAMESWater['FullElasticSolution__'])
+            writer.SaveNifti(nii,FILENAMESWater['FullElasticSolution__'])
 
         nii=nibabel.Nifti1Image(FullSolutionPressure[mx[0]:mx[-1],my[0]:my[-1],mz[0]:mz[-1]].astype(np.float32),affine=affineSub)
-        SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolution_Sub__'])
-        ResaveNormalized(FILENAMES['FullElasticSolution_Sub'],self._SkullMask)
+        writer.SaveNifti(nii,FILENAMES['FullElasticSolution_Sub__'])
+        writer.ResaveNormalized(FILENAMES['FullElasticSolution_Sub'],self._SkullMask)
         
         nii=nibabel.Nifti1Image(FullSolutionPhase[mx[0]:mx[-1],my[0]:my[-1],mz[0]:mz[-1]].astype(np.float32),affine=affineSub)
-        SaveNiftiEnforcedISO(nii,FILENAMES['FullElasticSolutionPhase_Sub__'])
-        ResaveNormalized(FILENAMES['FullElasticSolutionPhase_Sub'],self._SkullMask,bApplyOnlyMask=True)
+        writer.SaveNifti(nii,FILENAMES['FullElasticSolutionPhase_Sub__'])
+        writer.ResaveNormalized(FILENAMES['FullElasticSolutionPhase_Sub'],self._SkullMask,bApplyOnlyMask=True)
 
         if bUseRayleighForWater:
             nii=nibabel.Nifti1Image(RayleighWater[mx[0]:mx[-1],my[0]:my[-1],mz[0]:mz[-1]].astype(np.float32),affine=affineSub)
-            SaveNiftiEnforcedISO(nii,FILENAMESWater['FullElasticSolution_Sub__'])
-            ResaveNormalized(FILENAMESWater['FullElasticSolution_Sub'],self._SkullMask)
+            writer.SaveNifti(nii,FILENAMESWater['FullElasticSolution_Sub__'])
+            writer.ResaveNormalized(FILENAMESWater['FullElasticSolution_Sub'],self._SkullMask)
 
         if not bUseRayleighForWater: 
             nii=nibabel.Nifti1Image(RayleighWater[mx[0]:mx[-1],my[0]:my[-1],mz[0]:mz[-1]].astype(np.float32),affine=affineSub)
-            SaveNiftiEnforcedISO(nii,FILENAMES['RayleighFreeWater__'].replace('RayleighFreeWater','RayleighFreeWater_Sub'))
+            writer.SaveNifti(nii,FILENAMES['RayleighFreeWater__'].replace('RayleighFreeWater','RayleighFreeWater_Sub'))
         
         if subsamplingFactor>1:
             kt = ['p_amp','p_complex','MaterialMap']
@@ -1060,8 +1071,7 @@ class SimulationConditionsBASE(object):
                                 self._SkullMaskDataOrig.astype(np.uint32)[self._XShrink_L:self._upperXR,
                                                                          self._YShrink_L:self._upperYR,
                                                                          self._ZShrink_L:self._upperZR]
-            [mx,my,mz]=np.where(TempMaterialMap>0)
-            FirstVoxelTissueZ=np.min(mz)
+            FirstVoxelTissueZ=np.min(np.nonzero((TempMaterialMap>0).any(axis=(0,1)))[0])
             print('FirstVoxelTissueZ',FirstVoxelTissueZ )
 
 

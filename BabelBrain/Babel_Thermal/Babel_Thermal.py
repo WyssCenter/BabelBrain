@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 from multiprocessing import Process,Queue
+from Utils.worker_process import StartWorkerProcess
 
 # Artifact recording (see ArtifactIO.py); no-op unless BABEL_ARTIFACT_LOG is set.
 try:
@@ -1675,7 +1676,7 @@ class RunThermalSim(QObject):
         fieldWorkerProcess = Process(target=CalculateThermalProcess,
                                     args=(queue,case,self._mainApp.ThermalSim.Config['AllDC_PRF_Duration'],ExtraData),
                                     kwargs=kargs)
-        fieldWorkerProcess.start()      
+        StartWorkerProcess(fieldWorkerProcess)      
         # progress.
         T0=time.time()
         bNoError=True

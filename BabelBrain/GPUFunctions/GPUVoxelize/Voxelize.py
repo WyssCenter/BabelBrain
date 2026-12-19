@@ -3,7 +3,6 @@ import os
 import platform
 
 import numpy as np
-from numba import njit, prange
 
 try:
     from GPUUtils import (InitCUDA, InitMetal, InitMLX, InitOpenCL,
@@ -17,22 +16,27 @@ from Utils.paths import resource_path
 logger = logging.getLogger()
 
 
-@njit
-def checkVoxelInd(location, vtable):
-    int_location = location // 32
-    bit_pos = 31 - (location % 32)
-    if (vtable[int_location]) & (1 << bit_pos):
-        return True
-    return False
+_POPCOUNT16 = np.array([bin(i).count('1') for i in range(1 << 16)], np.uint8)
 
-@njit(parallel=True)
+
+def _popcount(words):
+    if hasattr(np, 'bitwise_count'):
+        return int(np.bitwise_count(words).sum(dtype=np.int64))
+    total = 0
+    for start in range(0, words.size, 1 << 22):
+        chunk = np.ascontiguousarray(words[start:start + (1 << 22)]).view(np.uint16)
+        total += int(_POPCOUNT16[chunk].sum(dtype=np.int64))
+    return total
+
+
 def calctotalpoints(gridsize,vtable):
-    y = np.zeros(1,np.int64)
-    total=np.prod(np.array(gridsize))
-    for i in prange(total):
-        if checkVoxelInd(i,vtable):
-            y += 1
-    return y
+    total = int(np.prod(np.array(gridsize, dtype=np.int64)))
+    words = np.asarray(vtable).astype(np.uint32, copy=False).ravel()
+    nfull, rem = divmod(total, 32)
+    count = _popcount(words[:nfull])
+    if rem:
+        count += bin(int(words[nfull]) >> (32 - rem)).count('1')
+    return np.array([count], np.int64)
 
 def InitVoxelize(DeviceName='A6000',GPUBackend='OpenCL'):
     global queue 
