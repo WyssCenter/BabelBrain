@@ -19,7 +19,7 @@ import shutil
 import sys
 import time
 from multiprocessing import Process, Queue
-from Utils.worker_process import StartWorkerProcess
+from Utils.worker_process import JoinInBackground, StartWorkerProcess
 from pathlib import Path
 import psutil
 import cpuinfo
@@ -2228,7 +2228,8 @@ class RunMaskGeneration(QObject):
         # progress.
         T0=time.time()
         bNoError=True
-        while maskWorkerProcess.is_alive():
+        output_files=None
+        while maskWorkerProcess.is_alive() and output_files is None:
             time.sleep(0.1)
             while queue.empty() == False:
                 cMsg=queue.get()
@@ -2244,7 +2245,10 @@ class RunMaskGeneration(QObject):
                 else:
                     print('WARNING: Unknown type of message from thread:', type(cMsg))
 
-        maskWorkerProcess.join()
+        if output_files is None:
+            maskWorkerProcess.join()
+        else:
+            JoinInBackground(maskWorkerProcess)
         while queue.empty() == False:
             cMsg=queue.get()
             if type(cMsg) is str:

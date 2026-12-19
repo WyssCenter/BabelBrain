@@ -34,3 +34,19 @@ def StartWorkerProcess(process):
         process.start()
     finally:
         _LOCAL.skip_main = previous
+
+
+def _JoinWithTimeout(process, timeout):
+    process.join(timeout)
+    if process.is_alive():
+        print('WARNING: worker process did not exit after sending its result, terminating it')
+        process.terminate()
+        process.join(10)
+    elif process.exitcode not in (0, None):
+        print('WARNING: worker process exited with code', process.exitcode, 'after sending its result')
+
+
+def JoinInBackground(process, timeout=120):
+    thread = threading.Thread(target=_JoinWithTimeout, args=(process, timeout), name='worker-join', daemon=True)
+    thread.start()
+    return thread

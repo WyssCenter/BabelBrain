@@ -8,6 +8,8 @@ ABOUT:
 
 '''
 
+import threading
+
 import numpy as np
 from  scipy.io import loadmat,savemat
 from BabelViscoFDTD.H5pySimple import ReadFromH5py, SaveToH5py
@@ -44,6 +46,15 @@ from scipy.io import savemat
 from scipy.ndimage import median_filter
 
 
+def _JoinWithTimeout(process,timeout):
+    process.join(timeout)
+    if process.is_alive():
+        print('WARNING: subprocess did not exit after sending its result, terminating it')
+        process.terminate()
+        process.join(10)
+    elif process.exitcode not in (0,None):
+        print('WARNING: subprocess exited with code',process.exitcode,'after sending its result')
+
 def GetProcessResult(process,queueResult):
     """Wait for a subprocess result and re-raise any reported error."""
     while True:
@@ -61,9 +72,10 @@ def GetProcessResult(process,queueResult):
                         f"Subprocess exited unexpectedly (exit code {process.exitcode})"
                     )
 
-    process.join()
     if status=='error':
+        process.join()
         raise RuntimeError(result)
+    threading.Thread(target=_JoinWithTimeout,args=(process,120),name='worker-join',daemon=True).start()
     return result
 
 
@@ -1160,7 +1172,10 @@ def CalculateTemperatureEffects(InputPData,
     else:
         queueResult=Queue()
         nCurrent=0
+        prevWorkerProcess=None
         while(nCurrent<TOTAL_Iterations):
+            if prevWorkerProcess is not None:
+                prevWorkerProcess.join(120)
             fieldWorkerProcess = Process(target=RunInProcess, 
                                         args=(queueResult,Backend,deviceName,queueMsg,
                                                 LimitBHTEIterationsPerProcess,nCurrent,
@@ -1181,6 +1196,7 @@ def CalculateTemperatureEffects(InputPData,
 
             fieldWorkerProcess.start()
             ProcResults=GetProcessResult(fieldWorkerProcess,queueResult)
+            prevWorkerProcess=fieldWorkerProcess
             if nCurrent==0:
                 ResTemp=ProcResults[0]
             else:

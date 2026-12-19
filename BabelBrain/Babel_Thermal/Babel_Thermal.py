@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import sys
 from multiprocessing import Process,Queue
-from Utils.worker_process import StartWorkerProcess
+from Utils.worker_process import JoinInBackground, StartWorkerProcess
 
 # Artifact recording (see ArtifactIO.py); no-op unless BABEL_ARTIFACT_LOG is set.
 try:
@@ -1680,21 +1680,30 @@ class RunThermalSim(QObject):
         # progress.
         T0=time.time()
         bNoError=True
-        while fieldWorkerProcess.is_alive():
+        bWorkerDone=False
+        while fieldWorkerProcess.is_alive() and not bWorkerDone:
             time.sleep(0.1)
             while queue.empty() == False:
                 cMsg=queue.get()
+                if not isinstance(cMsg,str):
+                    bWorkerDone=True
+                    continue
                 print(cMsg,end='')
                 if 'CTS:' in cMsg:
                     self.logTelemetry.emit(cMsg)
                 if '--Babel-Brain-Low-Error' in cMsg:
                     self.logTelemetry.emit("CTS:L1:S3: "+cMsg)
                     bNoError=False  
-        fieldWorkerProcess.join()
-        if fieldWorkerProcess.exitcode != 0:
-            bNoError=False
+        if bWorkerDone:
+            JoinInBackground(fieldWorkerProcess)
+        else:
+            fieldWorkerProcess.join()
+            if fieldWorkerProcess.exitcode != 0:
+                bNoError=False
         while queue.empty() == False:
             cMsg=queue.get()
+            if not isinstance(cMsg,str):
+                continue
             if 'CTS:' in cMsg:
                 self.logTelemetry.emit(cMsg)
             if '--Babel-Brain-Low-Error' in cMsg:

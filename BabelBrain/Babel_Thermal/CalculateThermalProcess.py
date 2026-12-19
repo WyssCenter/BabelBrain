@@ -55,6 +55,9 @@ def SubProcess(queueMsg,queueResult,case,deviceName,**kargs):
         elif kargs['Backend']=='MLX':
             InitMLX(deviceName)
         fname=CalculateTemperatureEffects(case,deviceName,queueMsg,**kargs)
+        sys.stdout=stdout._stream
+        queueMsg.close()
+        queueMsg.join_thread()
         queueResult.put(('result',fname))
     except BaseException:
         queueResult.put(('error',traceback.format_exc()))
@@ -74,7 +77,10 @@ def CalculateThermalProcess(queueMsg,case,AllDC_PRF_Duration,ExtraData,**kargs):
             'PauseBetweenGroupedSonications']
         Index=[]
         bFirstCombination=True
+        prevWorkerProcess=None
         for combination in AllDC_PRF_Duration:
+            if prevWorkerProcess is not None:
+                prevWorkerProcess.join(120)
             SubData={}
 
             queueResult=Queue()
@@ -106,6 +112,7 @@ def CalculateThermalProcess(queueMsg,case,AllDC_PRF_Duration,ExtraData,**kargs):
 
             fieldWorkerProcess.start()
             fname=GetProcessResult(fieldWorkerProcess,queueResult)
+            prevWorkerProcess=fieldWorkerProcess
             Data=ReadFromH5py(fname+'.h5')
             for f in lf:
                 if 'p_map_central'==f:
@@ -130,6 +137,7 @@ def CalculateThermalProcess(queueMsg,case,AllDC_PRF_Duration,ExtraData,**kargs):
         SaveToH5py(Data,ConsolodidateName+'.h5')
         _rec_artifact(ConsolodidateName+'.mat')
         _rec_artifact(ConsolodidateName+'.h5')
+        queueMsg.put(('done',ConsolodidateName))
 
     except BaseException:
         queueMsg.put('--Babel-Brain-Low-Error\n')

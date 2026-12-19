@@ -4,7 +4,7 @@ import os
 import sys
 import time
 from multiprocessing import Process,Queue
-from Utils.worker_process import StartWorkerProcess
+from Utils.worker_process import JoinInBackground, StartWorkerProcess
 
 import numpy as np
 from BabelViscoFDTD.H5pySimple import ReadFromH5py
@@ -227,7 +227,7 @@ class RunAcousticSim(QObject):
             T0=time.time()
             bNoError=True
             OutFiles=None
-            while fieldWorkerProcess.is_alive():
+            while fieldWorkerProcess.is_alive() and OutFiles is None:
                 time.sleep(0.1)
                 while queue.empty() == False:
                     cMsg=queue.get()
@@ -241,7 +241,10 @@ class RunAcousticSim(QObject):
                     else:
                         assert(type(cMsg) is dict)
                         OutFiles=cMsg
-            fieldWorkerProcess.join()
+            if OutFiles is None:
+                fieldWorkerProcess.join()
+            else:
+                JoinInBackground(fieldWorkerProcess)
             while queue.empty() == False:
                 cMsg=queue.get()
                 if type(cMsg) is str:

@@ -436,6 +436,25 @@ def RunMeshConv(reference,mesh,finalname,SimbNINBSRoot=''):
         result=result.returncode 
     print("MeshConv Finished")
 
+def FlippedAffine(shape,affine,bFlipINifti,bFlipJNifti):
+    if bFlipINifti:
+        F = np.array([
+            [-1,  0, 0, shape[0] - 1],
+                [0,  1, 0, 0],
+                [0,  0, 1, 0],
+                [0,  0, 0, 1],
+        ])
+        affine = affine @ F
+    if bFlipJNifti:
+        F = np.array([
+            [1,  0, 0, 0],
+            [0, -1, 0, shape[1] - 1],
+            [0,  0, 1, 0],
+            [0,  0, 0, 1],
+        ])
+        affine = affine @ F
+    return affine
+
 def ApplyFlipping(data,affine,bFlipINifti,bFlipJNifti):
     if bFlipINifti:
         print('Flipping I Direction of raw matrix in Nifti file')
@@ -908,6 +927,16 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
 
     FinalMask=BinMaskConformalSkinRot
 
+    T1W_resampled_fname=os.path.dirname(T1Conformal_nii)+os.sep+prefix+'T1W_Resampled.nii.gz'
+    with CodeTimer("CTS:L3:S1: resampling T1 to mask",unit='s'):
+        T1TargetMap=(FinalMask.shape,FlippedAffine(FinalMask.shape,baseaffineRot,bFlipINifti,bFlipJNifti))
+        if ResampleFilter is None:
+            T1Resampled=processing.resample_from_to(T1Conformal,T1TargetMap,mode='constant',order=0,cval=T1Conformal.get_fdata(dtype=np.float32).min())
+        else:
+            T1Resampled=ResampleFilter(T1Conformal,T1TargetMap,mode='constant',order=0,cval=T1Conformal.get_fdata(dtype=np.float32).min(),GPUBackend=ResampleFilterCOMPUTING_BACKEND)
+        S1_file_manager.save_file(file_data=T1Resampled,filename=T1W_resampled_fname)
+        del T1Resampled
+
     #Now we deal if CT or ZTE has beegn given as input
     if CT_or_ZTE_input is  None:
         with CodeTimer("CTS:L3:S1: Final Mask gen without CT/ZTE", unit="s"):
@@ -1229,15 +1258,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
     outname=os.path.dirname(T1Conformal_nii)+os.sep+prefix+'BabelViscoInput.nii.gz'
     S1_file_manager.save_file(file_data=mask_nifti2,filename=outname)
     
-    with CodeTimer("CTS:L3:S1: resampling T1 to mask",unit='s'):
-        if ResampleFilter is None:
-            T1Conformal=processing.resample_from_to(T1Conformal,mask_nifti2,mode='constant',order=0,cval=T1Conformal.get_fdata(dtype=np.float32).min())
-        else:
-            T1Conformal=ResampleFilter(T1Conformal,mask_nifti2,mode='constant',order=0,cval=T1Conformal.get_fdata(dtype=np.float32).min(),GPUBackend=ResampleFilterCOMPUTING_BACKEND)
-        T1W_resampled_fname=os.path.dirname(T1Conformal_nii)+os.sep+prefix+'T1W_Resampled.nii.gz'
-        S1_file_manager.save_file(file_data=T1Conformal,filename=T1W_resampled_fname)
-    
-    
+
     # Ensure all files have been saved before moving on
     S1_file_manager.shutdown()
 
