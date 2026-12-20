@@ -608,25 +608,36 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
 
             BoneRegion=(charmdata>0) & (charmdata!=5) #this mimics what the old headreco does for bone
             CSFRegion=(charmdata==1) | (charmdata==2) | (charmdata==3) | (charmdata==9) #this mimics what the old headreco does for skin
-            with CodeTimer("CTS:L3:S1: charm surface recon",unit='s'):
-                skin_mesh=MaskToStl(AllTissueRegion,charm.affine)
-                csf_mesh=MaskToStl(CSFRegion,charm.affine)
-                skull_mesh=MaskToStl(BoneRegion,charm.affine)
-                
-                if skin_mesh.body_count != 1:
-                    print('skin_mesh is invalid... trying to fix')
-                    skin_mesh = FixMesh(skin_mesh)
-                S1_file_manager.save_file(file_data=skin_mesh,filename=skin_stl)
+            with CodeTimer("CTS:L3:S1: charm surface recon",unit='s'), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as fixdirname:
+                from Utils.mesh_fix import FinishMeshFix, StartMeshFix, StopMeshFixes
+                fix_jobs={}
+                try:
+                    skin_mesh=MaskToStl(AllTissueRegion,charm.affine)
+                    if skin_mesh.body_count != 1:
+                        print('skin_mesh is invalid... trying to fix')
+                        fix_jobs['skin']=StartMeshFix(skin_mesh,fixdirname,'skin')
+                    csf_mesh=MaskToStl(CSFRegion,charm.affine)
+                    if csf_mesh.body_count != 1:
+                        print('csf_mesh is invalid... trying to fix')
+                        fix_jobs['csf']=StartMeshFix(csf_mesh,fixdirname,'csf')
+                    skull_mesh=MaskToStl(BoneRegion,charm.affine)
+                    if skull_mesh.body_count != 1:
+                        print('skull_mesh is invalid... trying to fix')
+                        fix_jobs['skull']=StartMeshFix(skull_mesh,fixdirname,'skull')
 
-                if csf_mesh.body_count != 1:
-                    print('csf_mesh is invalid... trying to fix')
-                    csf_mesh = FixMesh(csf_mesh)
-                S1_file_manager.save_file(file_data=csf_mesh,filename=csf_stl)
+                    if 'skin' in fix_jobs:
+                        skin_mesh = FinishMeshFix(fix_jobs['skin'],skin_mesh,FixMesh)
+                    S1_file_manager.save_file(file_data=skin_mesh,filename=skin_stl)
 
-                if skull_mesh.body_count != 1:
-                    print('skull_mesh is invalid... trying to fix')
-                    skull_mesh = FixMesh(skull_mesh)
-                S1_file_manager.save_file(file_data=skull_mesh,filename=skull_stl)
+                    if 'csf' in fix_jobs:
+                        csf_mesh = FinishMeshFix(fix_jobs['csf'],csf_mesh,FixMesh)
+                    S1_file_manager.save_file(file_data=csf_mesh,filename=csf_stl)
+
+                    if 'skull' in fix_jobs:
+                        skull_mesh = FinishMeshFix(fix_jobs['skull'],skull_mesh,FixMesh)
+                    S1_file_manager.save_file(file_data=skull_mesh,filename=skull_stl)
+                finally:
+                    StopMeshFixes(fix_jobs.values())
 
             S1_file_manager.save_file(file_data=None,filename=outputfilenames['ReuseSimbNIBS'],precursor_files=inputfilenames.values())
             gc.collect()

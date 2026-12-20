@@ -105,13 +105,38 @@ def SaveHashInfo(precursorfiles, outputfilename, output=None, CTType=None, HUT=N
         print("Hash data not saved, invalid output file type specified")
 
 
-def RunElastix(reference,moving,finalname,ElastixOptimizer='AdaptiveStochasticGradientDescent'):
+def _ElastixInput(file_manager,fname):
+    saved=file_manager.saved_objects.get(fname)
+    if isinstance(saved,nibabel.Nifti1Image):
+        return (nibabel.Nifti1Image(saved.dataobj,saved.affine,saved.header.copy()),fname,file_manager)
+    file_manager.wait_for_file(fname)
+    return fname
+
+def _WriteElastixInput(entry,tmpname):
+    if isinstance(entry,str):
+        return entry
+    image,fname,file_manager=entry
+    try:
+        nibabel.save(image,tmpname)
+        return tmpname
+    except OSError as e:
+        print('Could not write temporary elastix input, using the saved file instead:',e)
+        if os.path.isfile(tmpname):
+            os.remove(tmpname)
+        file_manager.wait_for_file(fname)
+        return fname
+
+def RunElastix(reference,moving,finalname,ElastixOptimizer='AdaptiveStochasticGradientDescent',bReturnImage=False):
     template = os.path.join(resource_path(__file__), 'rigid_template.txt')
     with open(template,'r') as g:
         Params=g.readlines()
+    if bReturnImage:
+        Params=[l.replace('(ResultImageFormat "nii.gz")','(ResultImageFormat "nii")') for l in Params]
     #we specify the optimizer to use
     Params.append('\n(Optimizer "'+ElastixOptimizer+'")\n')
     with tempfile.TemporaryDirectory() as tmpdirname:
+        reference=_WriteElastixInput(reference,os.path.join(tmpdirname,'fixed_input.nii'))
+        moving=_WriteElastixInput(moving,os.path.join(tmpdirname,'moving_input.nii'))
         elastix_param = os.path.join(tmpdirname,'inputparam.txt')
         with open(elastix_param,'w') as g:
             g.writelines(Params)
@@ -151,10 +176,12 @@ def RunElastix(reference,moving,finalname,ElastixOptimizer='AdaptiveStochasticGr
             result=result.returncode 
         logger.info("Elastix Finished")
         
-        if result == 0:
-            shutil.move(os.path.join(tmpdirname,'result.0.nii.gz'),finalname)
-        else:
+        if result != 0:
             raise SystemError("Error when trying to run elastix")
+        if bReturnImage:
+            with open(os.path.join(tmpdirname,'result.0.nii'),'rb') as g:
+                return nibabel.Nifti1Image.from_bytes(g.read())
+        shutil.move(os.path.join(tmpdirname,'result.0.nii.gz'),finalname)
 
 def N4BiasCorrec(input,file_manager,hashFiles,output=None,shrinkFactor=4,
                 convergence={"iters": [50, 50, 50, 50], "tol": 1e-7},bInvertValues=False):
@@ -254,24 +281,18 @@ def CTCorreg(InputT1,file_manager, ElastixOptimizer, ResampleFunc=None, Resample
 
             CTInT1W = file_manager.output_files['CTInT1W']
 
-            # Since we're not saving the elastix result with our file_manager, we need to ensure the prerequisite files are not currently being saved
-            file_manager.wait_for_file(T1fname_CTRes)
-            RunElastix(T1fname_CTRes,InputCT,CTInT1W,ElastixOptimizer)
+            elastixoutput = RunElastix(_ElastixInput(file_manager,T1fname_CTRes),InputCT,CTInT1W,ElastixOptimizer,bReturnImage=True)
 
             with CodeTimer("Reloading Elastix Output, adding hashes to header, and saving", unit="s"):
-                elastixoutput = file_manager.load_file(CTInT1W)
                 file_manager.save_file(file_data=elastixoutput,filename=CTInT1W,precursor_files=T1fname_CTRes)
             
             return elastixoutput
         else:
             T1WinCT = file_manager.output_files['T1WinCT']
 
-            # Since we're not saving the elastix result with our file_manager, we need to ensure the prerequisite files are not currently being saved
-            file_manager.wait_for_file(T1fnameBiasCorrec)
-            RunElastix(InputCT,T1fnameBiasCorrec,T1WinCT,ElastixOptimizer)
+            elastixoutput = RunElastix(InputCT,_ElastixInput(file_manager,T1fnameBiasCorrec),T1WinCT,ElastixOptimizer,bReturnImage=True)
 
             with CodeTimer("Reloading Elastix Output, adding hashes to header, and saving", unit="s"):
-                elastixoutput = file_manager.load_file(T1WinCT)
                 file_manager.save_file(file_data=elastixoutput,filename=T1WinCT,precursor_files=T1fnameBiasCorrec)
 
             return elastixoutput
@@ -306,10 +327,9 @@ def BiasCorrecAndCoreg(InputT1,
     #coreg
     ZTEInT1W = file_manager.output_files['ZTEInT1W']
 
-    # Since we're not saving the elastix result with our file_manager, we need to ensure the prerequisite files are not currently being saved
+    RunElastix(_ElastixInput(file_manager,T1fnameBiasCorrec),_ElastixInput(file_manager,ZTEfnameBiasCorrec),ZTEInT1W,ElastixOptimizer)
     file_manager.wait_for_file(T1fnameBiasCorrec)
     file_manager.wait_for_file(ZTEfnameBiasCorrec)
-    RunElastix(T1fnameBiasCorrec,ZTEfnameBiasCorrec,ZTEInT1W,ElastixOptimizer)
     
     img = file_manager.load_file(T1fnameBiasCorrec,nifti_load_method='sitk',sitk_dtype=sitk.sitkFloat32)
     try:
@@ -600,7 +620,8 @@ def ConvertZTE_PETRA_pCT(InputT1,
         
         props = regionprops(label_img, extra_properties=(pixelcount,))
         props = sorted(props, key=itemgetter('pixelcount'), reverse=True)
-        arr2=scipy.ndimage.binary_closing(label_img==props[0].label,structure=np.ones((11,11,11))).astype(np.uint8)
+        arr2=scipy.ndimage.maximum_filter(label_img==props[0].label,size=11,mode='constant',cval=0)
+        arr2=scipy.ndimage.minimum_filter(arr2,size=11,mode='constant',cval=0).astype(np.uint8)
 
         arrCT=np.zeros_like(arrGauss,dtype=np.float32)
         arrCT[arrSkin==0]=-1000 
