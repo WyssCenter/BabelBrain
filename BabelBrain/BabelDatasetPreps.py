@@ -9,12 +9,14 @@ ABOUT:
 '''
 import contextlib
 import gc
+import hashlib
 import os
 import platform
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from glob import glob
 from pathlib import Path
@@ -498,6 +500,39 @@ def ApplyFlipping(data,affine,bFlipINifti,bFlipJNifti):
     
         
 #process first with SimbNIBS
+def _FileDigest(fname):
+    h=hashlib.sha256()
+    with open(fname,'rb') as f:
+        for chunk in iter(lambda: f.read(1<<20),b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+_SURFACE_KEY_VERSION='surfaces-v1'
+
+def _SurfaceKey(charminput,stls):
+    return '\n'.join([_SURFACE_KEY_VERSION]+[_FileDigest(f) for f in [charminput]+list(stls)])
+
+def _SurfacesReusable(charminput,stls,marker):
+    try:
+        if not all(os.path.isfile(f) for f in [marker]+list(stls)):
+            return False
+        with open(marker) as f:
+            return f.read()==_SurfaceKey(charminput,stls)
+    except OSError:
+        return False
+
+def _WriteSurfaceMarker(file_manager,charminput,stls,nfaces,marker):
+    try:
+        for f,n in zip(stls,nfaces):
+            file_manager.wait_for_file(f)
+            if os.path.getsize(f)!=84+50*n:
+                print('Surface file incomplete, not marking for reuse',f)
+                return
+        with open(marker,'w') as f:
+            f.write(_SurfaceKey(charminput,stls))
+    except OSError as e:
+        print('Could not write surface reuse marker',e)
+
 def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                                 SimbNIBSType='charm',# indicate if processing was done with charm or headreco
                                 T1Source_nii ='4007/4007_keep/m2m_4007_keep/T1.nii.gz',
@@ -624,36 +659,55 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
 
             BoneRegion=(charmdata>0) & (charmdata!=5) #this mimics what the old headreco does for bone
             CSFRegion=(charmdata==1) | (charmdata==2) | (charmdata==3) | (charmdata==9) #this mimics what the old headreco does for skin
-            with CodeTimer("CTS:L3:S1: charm surface recon",unit='s'), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as fixdirname:
-                from Utils.mesh_fix import FinishMeshFix, StartMeshFix, StopMeshFixes
-                fix_jobs={}
-                try:
-                    skin_mesh=MaskToStl(AllTissueRegion,charm.affine)
-                    if skin_mesh.body_count != 1:
-                        print('skin_mesh is invalid... trying to fix')
-                        fix_jobs['skin']=StartMeshFix(skin_mesh,fixdirname,'skin')
-                    csf_mesh=MaskToStl(CSFRegion,charm.affine)
-                    if csf_mesh.body_count != 1:
-                        print('csf_mesh is invalid... trying to fix')
-                        fix_jobs['csf']=StartMeshFix(csf_mesh,fixdirname,'csf')
-                    skull_mesh=MaskToStl(BoneRegion,charm.affine)
-                    if skull_mesh.body_count != 1:
-                        print('skull_mesh is invalid... trying to fix')
-                        fix_jobs['skull']=StartMeshFix(skull_mesh,fixdirname,'skull')
+            surface_stls=[skin_stl,csf_stl,skull_stl]
+            surface_marker=os.path.join(os.path.dirname(charminput),'final_tissues_babelbrain_surfaces.txt')
+            if not bForceFullRecalculation and _SurfacesReusable(charminput,surface_stls,surface_marker):
+                print('Reusing skin, csf and bone surfaces, segmentation unchanged')
+            else:
+                bSurfaceFilesCleared=True
+                for f in [surface_marker]+surface_stls:
+                    try:
+                        os.remove(f)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as e:
+                        print('Could not remove previous surface file',f,e)
+                        bSurfaceFilesCleared=False
+                with CodeTimer("CTS:L3:S1: charm surface recon",unit='s'), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as fixdirname:
+                    from Utils.mesh_fix import FinishMeshFix, StartMeshFix, StopMeshFixes
+                    fix_jobs={}
+                    try:
+                        skin_mesh=MaskToStl(AllTissueRegion,charm.affine)
+                        if skin_mesh.body_count != 1:
+                            print('skin_mesh is invalid... trying to fix')
+                            fix_jobs['skin']=StartMeshFix(skin_mesh,fixdirname,'skin')
+                        csf_mesh=MaskToStl(CSFRegion,charm.affine)
+                        if csf_mesh.body_count != 1:
+                            print('csf_mesh is invalid... trying to fix')
+                            fix_jobs['csf']=StartMeshFix(csf_mesh,fixdirname,'csf')
+                        skull_mesh=MaskToStl(BoneRegion,charm.affine)
+                        if skull_mesh.body_count != 1:
+                            print('skull_mesh is invalid... trying to fix')
+                            fix_jobs['skull']=StartMeshFix(skull_mesh,fixdirname,'skull')
 
-                    if 'skin' in fix_jobs:
-                        skin_mesh = FinishMeshFix(fix_jobs['skin'],skin_mesh,FixMesh)
-                    S1_file_manager.save_file(file_data=skin_mesh,filename=skin_stl)
+                        if 'skin' in fix_jobs:
+                            skin_mesh = FinishMeshFix(fix_jobs['skin'],skin_mesh,FixMesh)
+                        S1_file_manager.save_file(file_data=skin_mesh,filename=skin_stl)
 
-                    if 'csf' in fix_jobs:
-                        csf_mesh = FinishMeshFix(fix_jobs['csf'],csf_mesh,FixMesh)
-                    S1_file_manager.save_file(file_data=csf_mesh,filename=csf_stl)
+                        if 'csf' in fix_jobs:
+                            csf_mesh = FinishMeshFix(fix_jobs['csf'],csf_mesh,FixMesh)
+                        S1_file_manager.save_file(file_data=csf_mesh,filename=csf_stl)
 
-                    if 'skull' in fix_jobs:
-                        skull_mesh = FinishMeshFix(fix_jobs['skull'],skull_mesh,FixMesh)
-                    S1_file_manager.save_file(file_data=skull_mesh,filename=skull_stl)
-                finally:
-                    StopMeshFixes(fix_jobs.values())
+                        if 'skull' in fix_jobs:
+                            skull_mesh = FinishMeshFix(fix_jobs['skull'],skull_mesh,FixMesh)
+                        S1_file_manager.save_file(file_data=skull_mesh,filename=skull_stl)
+                    finally:
+                        StopMeshFixes(fix_jobs.values())
+                if bSurfaceFilesCleared:
+                    threading.Thread(target=_WriteSurfaceMarker,
+                                     args=(S1_file_manager,charminput,surface_stls,
+                                           [len(m.faces) for m in (skin_mesh,csf_mesh,skull_mesh)],surface_marker),
+                                     daemon=False).start()
 
             S1_file_manager.save_file(file_data=None,filename=outputfilenames['ReuseSimbNIBS'],precursor_files=inputfilenames.values())
             gc.collect()
