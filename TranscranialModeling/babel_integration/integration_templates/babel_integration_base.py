@@ -638,13 +638,13 @@ class BabelFTD_Simulations_BASE(object):
             nii=nibabel.Nifti1Image(RayleighWater[::ss,::ss,::ss].astype(np.float32),affine=affine)
             writer.SaveNifti(nii,FILENAMES['RayleighFreeWater__'])
 
-        [mx,my,mz]=np.where(MaskCalcRegions)
-        locm=np.array([[mx[0],my[0],mz[0],1]]).T
+        FirstCalc=np.unravel_index(np.argmax(MaskCalcRegions),MaskCalcRegions.shape)
+        locm=np.array([[FirstCalc[0],FirstCalc[1],FirstCalc[2],1]]).T
         NewOrig=affineSub @ locm
         affineSub[0:3,3]=NewOrig[0:3,0]
-        mx=np.unique(mx.flatten())
-        my=np.unique(my.flatten())
-        mz=np.unique(mz.flatten())
+        mx=np.nonzero(MaskCalcRegions.any(axis=(1,2)))[0]
+        my=np.nonzero(MaskCalcRegions.any(axis=(0,2)))[0]
+        mz=np.nonzero(MaskCalcRegions.any(axis=(0,1)))[0]
         mx[-1]+=1
         my[-1]+=1
         mz[-1]+=1
@@ -727,7 +727,10 @@ class BabelFTD_Simulations_BASE(object):
         FocIJK=np.ones((4,1))
         DataMaskOrig=self._SkullMask.get_fdata(dtype=np.float32)
         DataMask=np.flip(DataMaskOrig,axis=2)
-        FocIJK[:3,0]=np.array(np.where(DataMask==5)).flatten()
+        FocIdxOrig=WhereEqualIndexes(DataMaskOrig,5)
+        FocIdxFlip=FocIdxOrig.copy()
+        FocIdxFlip[2]=DataMaskOrig.shape[2]-1-FocIdxOrig[2]
+        FocIJK[:3,0]=FocIdxFlip.flatten()
 
         VoxelSize=self._SkullMask.header.get_zooms()[0]*1e-3
         LineOfSight=DataMask[int(FocIJK[0,0]),int(FocIJK[1,0]),:]
@@ -737,7 +740,7 @@ class BabelFTD_Simulations_BASE(object):
 
         DataForSim['DistanceFromSkin']=DistanceFromSkin
 
-        FocIJK[:3,0]=np.array(np.where(DataMaskOrig==5)).flatten()
+        FocIJK[:3,0]=FocIdxOrig.flatten()
 
         FocXYZ=self._SkullMask.affine@FocIJK
         FocIJKAdjust=FocIJK.copy()
@@ -1042,6 +1045,7 @@ class SimulationConditionsBASE(object):
         self._ZShrink_R=0
         bCompleteForShrinking=False
         print('self._ExtraAdjustX, self._ExtraAdjustY',self._ExtraAdjustX,self._ExtraAdjustY)
+        FocalSpotLocationOrig=WhereEqualIndexes(self._SkullMaskDataOrig,5).flatten()
         while (True):
             self.bMapFit=True
             self._N1=self._SkullMaskDataOrig.shape[0]+self._XLOffset+self._XROffset -self._XShrink_L-self._XShrink_R
@@ -1064,18 +1068,14 @@ class SimulationConditionsBASE(object):
             else:
                 self._upperZR=-self._ZShrink_R
 
-            TempMaterialMap=np.zeros((self._N1,self._N2,self._N3),np.uint32)
-            TempMaterialMap[self._XLOffset:-self._XROffset,
-                              self._YLOffset:-self._YROffset,
-                              self._ZLOffset:-self._ZROffset]=\
-                                self._SkullMaskDataOrig.astype(np.uint32)[self._XShrink_L:self._upperXR,
-                                                                         self._YShrink_L:self._upperYR,
-                                                                         self._ZShrink_L:self._upperZR]
-            FirstVoxelTissueZ=np.min(np.nonzero((TempMaterialMap>0).any(axis=(0,1)))[0])
+            SubSkullMask=self._SkullMaskDataOrig[self._XShrink_L:self._upperXR,
+                                                 self._YShrink_L:self._upperYR,
+                                                 self._ZShrink_L:self._upperZR]
+            FirstVoxelTissueZ=self._ZLOffset+np.min(np.nonzero((SubSkullMask>0).any(axis=(0,1)))[0])
             print('FirstVoxelTissueZ',FirstVoxelTissueZ )
 
 
-            self._FocalSpotLocationOrig=np.array(np.where(self._SkullMaskDataOrig==5)).flatten()
+            self._FocalSpotLocationOrig=FocalSpotLocationOrig.copy()
             self._FocalSpotLocation=self._FocalSpotLocationOrig.copy()
             self._FocalSpotLocation+=np.array([self._XLOffset,self._YLOffset,self._ZLOffset])
             self._FocalSpotLocation-=np.array([self._XShrink_L,self._YShrink_L,self._ZShrink_L])
@@ -1899,9 +1899,12 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
         RayleighWater=np.abs(RayleighWater)
         
         #this one creates an overlay of skull and brain tissue that helps to show it Slicer or other visualization tools
-        MaskSkull=np.flip(self._SkullMaskDataOrig.astype(np.float32),axis=2)
-        MaskCalcRegions=np.zeros(MaskSkull.shape,bool)
-        RayleighWaterOverlay=RayleighWater+MaskSkull*RayleighWater.max()/10
+        MaskCalcRegions=np.zeros(self._SkullMaskDataOrig.shape,bool)
+        if bUseRayleighForWater:
+            RayleighWaterOverlay=None
+        else:
+            MaskSkull=np.flip(self._SkullMaskDataOrig.astype(np.float32),axis=2)
+            RayleighWaterOverlay=RayleighWater+MaskSkull*RayleighWater.max()/10
         
         
         self._InPeakValue[:,:,:self._ZSourceLocation+1]=0.0
@@ -2024,7 +2027,7 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                             self._PMLThickness:-self._PMLThickness]
         
         
-        assert(np.all(np.array(RayleighWaterOverlay.shape)==np.array(FullSolutionPressure.shape)))
+        assert(RayleighWaterOverlay is None or np.all(np.array(RayleighWaterOverlay.shape)==np.array(FullSolutionPressure.shape)))
         return  RayleighWater,\
                 RayleighWaterOverlay,\
                 FullSolutionPressure,\

@@ -738,6 +738,12 @@ def make_affine_itk_friendly(affine, eps=1e-12, report=True):
         "max_rel_change_in_3x3": float(max_rel_change),
     }
 
+def _TransposeToZYX(data):
+    out = np.empty(data.shape[::-1], data.dtype)
+    for j in range(data.shape[1]):
+        out[:, j, :] = data[:, j, :].T
+    return out
+
 def _SitkImageFromNifti(nii_in):
     data = np.asanyarray(nii_in.dataobj)
     if data.ndim != 3 or data.dtype != np.float32 or nii_in.get_data_dtype() != np.float32:
@@ -754,7 +760,7 @@ def _SitkImageFromNifti(nii_in):
         os.remove(ref_fn)
     if ref.GetPixelID() != sitk.sitkFloat32:
         return None
-    img = sitk.GetImageFromArray(np.ascontiguousarray(data.transpose(2, 1, 0)))
+    img = sitk.GetImageFromArray(_TransposeToZYX(data))
     img.SetOrigin(ref.GetOrigin())
     img.SetDirection(ref.GetDirection())
     img.SetSpacing(ref.GetSpacing())
@@ -786,7 +792,7 @@ def SaveNiftiEnforcedISO(nii_in, fn):
         img.SetSpacing([res,res,res])
         sitk.WriteImage(img, newfn)
         _rec_artifact(newfn)
-        return
+        return True
     fn_unc=fn.split('.gz')[0] #we save uncompressed for faster operation
     nii_in.to_filename(fn_unc)
     try:
@@ -817,13 +823,15 @@ def SaveNiftiEnforcedISO(nii_in, fn):
 
 
 class OrderedFileWriter(object):
-    def __init__(self, max_workers=4, max_pending=4):
+    def __init__(self, max_workers=6, max_pending=6):
         self._pool = ThreadPoolExecutor(max_workers=max_workers)
         self._slots = threading.BoundedSemaphore(max_pending)
         self._last = {}
         self._futures = []
+        self._lastsaved = None
 
     def Submit(self, key, func, *args, **kwargs):
+        self._lastsaved = None
         prev = self._last.get(key)
 
         def run():
@@ -845,10 +853,23 @@ class OrderedFileWriter(object):
         return future
 
     def SaveNifti(self, nii_in, fn):
-        return self.Submit(fn.split('__.nii.gz')[0]+'.nii.gz', SaveNiftiEnforcedISO, nii_in, fn)
+        key = fn.split('__.nii.gz')[0]+'.nii.gz'
+        future = self.Submit(key, SaveNiftiEnforcedISO, nii_in, fn)
+        self._lastsaved = (key, future, nii_in)
+        return future
 
     def ResaveNormalized(self, rpath, mask, bApplyOnlyMask=False):
-        return self.Submit(rpath, ResaveNormalized, rpath, mask, bApplyOnlyMask=bApplyOnlyMask)
+        saved = self._lastsaved
+        self._lastsaved = None
+        if saved is None or saved[0] != rpath:
+            return self.Submit(rpath, ResaveNormalized, rpath, mask, bApplyOnlyMask=bApplyOnlyMask)
+        future, nii_in = saved[1], saved[2]
+
+        def run():
+            data = np.asanyarray(nii_in.dataobj) if future.result() is True else None
+            return ResaveNormalized(rpath, mask, bApplyOnlyMask=bApplyOnlyMask, InMemoryData=data)
+
+        return self.Submit(rpath, run)
 
     def Wait(self, bRaise=True):
         try:
@@ -860,7 +881,7 @@ class OrderedFileWriter(object):
         finally:
             self._pool.shutdown(wait=True)
 
-def ResaveNormalized(rpath, mask,bApplyOnlyMask=False):
+def ResaveNormalized(rpath, mask,bApplyOnlyMask=False,InMemoryData=None):
     '''
     Resave simulation results with normalization based on mask.
     
@@ -879,11 +900,21 @@ def ResaveNormalized(rpath, mask,bApplyOnlyMask=False):
 
     Results=nibabel.load(rpath)
 
-    ResultsData=Results.get_fdata(dtype=np.float32)
+    if InMemoryData is not None and InMemoryData.dtype == np.float32 \
+            and Results.shape == InMemoryData.shape \
+            and Results.get_data_dtype() == np.float32 \
+            and Results.dataobj.slope == 1 and Results.dataobj.inter == 0:
+        ResultsData=np.array(InMemoryData,dtype=np.float32)
+    else:
+        ResultsData=Results.get_fdata(dtype=np.float32)
     MaskData=mask.get_fdata(dtype=np.float32)
-    ii,jj,kk=np.mgrid[0:ResultsData.shape[0],0:ResultsData.shape[1],0:ResultsData.shape[2]]
-
-    Indexes=np.c_[(ii.flatten().T,jj.flatten().T,kk.flatten().T,np.ones((kk.size,1)))].T
+    s0,s1,s2=ResultsData.shape
+    Indexes=np.empty((s0,s1,s2,4))
+    Indexes[...,0]=np.arange(s0).reshape(-1,1,1)
+    Indexes[...,1]=np.arange(s1).reshape(1,-1,1)
+    Indexes[...,2]=np.arange(s2).reshape(1,1,-1)
+    Indexes[...,3]=1
+    Indexes=Indexes.reshape(-1,4).T
 
     PosResults=Results.affine.dot(Indexes)
 
@@ -943,6 +974,24 @@ def compute_sdr_from_rays(volume, skull_mask, spacing_mm=(1.0, 1.0),
 ####
 bGPU_INITIALIZED = False
 ###
+
+def WhereEqualIndexes(arr, value):
+    if arr.flags.f_contiguous and not arr.flags.c_contiguous:
+        idx = np.array(np.nonzero(arr.T == value))[::-1]
+        if idx.shape[1] > 1:
+            idx = idx[:, np.lexsort(idx[::-1])]
+        return np.ascontiguousarray(idx)
+    return np.array(np.nonzero(arr == value))
+
+def _LoadIndexedMapUint32(fname):
+    img=nibabel.load(fname)
+    ondisk=img.get_data_dtype()
+    if ondisk.kind=='u' and ondisk.itemsize<=4 and img.dataobj.slope==1 and img.dataobj.inter==0:
+        raw=np.asanyarray(img.dataobj)
+        if type(raw) is np.ndarray and raw.dtype==np.uint32 and raw.flags.writeable:
+            return raw
+        return np.array(raw,dtype=np.uint32)
+    return img.get_fdata().astype(np.uint32)
 
 def CalculateCTDerivedInfo(CTFNAME,
                            Frequency,
@@ -1026,12 +1075,12 @@ def CalculateCTDerivedInfo(CTFNAME,
         DensitCTMapOrig=DensityCTMap.copy()
         AllBoneHU = CTFNAME[1]
     else:
-        DensityCTMap = np.flip(nibabel.load(CTFNAME).get_fdata().astype(np.uint32),axis=2)
-        DensitCTMapOrig=DensityCTMap.copy()
+        DensityCTMap = np.flip(_LoadIndexedMapUint32(CTFNAME),axis=2)
+        DensitCTMapOrig=DensityCTMap.copy(order='K')
         AllBoneHU = np.load(CTFNAME.split('CT.nii.gz')[0]+'CT-cal.npz')['UniqueHU']
     if AIRMASK is not None:
         if type(AIRMASK) is str:
-            AirRegions = np.flip(nibabel.load(AIRMASK).get_fdata().astype(np.uint32),axis=2)
+            AirRegions = np.flip(_LoadIndexedMapUint32(AIRMASK),axis=2)
         else:
             AirRegions = np.flip(AIRMASK.astype(np.uint32),axis=2)
     print('Range HU CT, Unique entries',AllBoneHU.min(),AllBoneHU.max(),len(AllBoneHU))
