@@ -310,6 +310,22 @@ def _BinaryErosion(Mask,iterations):
                 cp.get_default_memory_pool().free_all_blocks()
     return ndimage.binary_erosion(Mask,iterations=iterations)
 
+def _BinaryDilation(Mask,iterations):
+    if VoxelizeFilter is not None and VoxelizeCOMPUTING_BACKEND=='CUDA':
+        import cupy as cp
+        from cupyx.scipy import ndimage as cndimage
+        Device=getattr(VoxelizeFilter,'__globals__',{}).get('ctx')
+        if not isinstance(Device,cp.cuda.Device):
+            Device=None
+        with (Device if Device is not None else contextlib.nullcontext()):
+            try:
+                return cndimage.binary_dilation(cp.asarray(Mask),iterations=iterations,brute_force=True).get()
+            except Exception as e:
+                print('GPU dilation failed, using CPU dilation instead:',e)
+            finally:
+                cp.get_default_memory_pool().free_all_blocks()
+    return ndimage.binary_dilation(Mask,iterations=iterations)
+
 def _CudaMasksFromPoints(skin_grid,skull_grid,csf_grid,InVAffineRot,baseaffineRot,Location,Device=None):
     import cupy as cp
     if not isinstance(Device,cp.cuda.Device):
@@ -1081,7 +1097,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
             ndataCT[nfct==False]=0
 
         with CodeTimer("CTS:L3:S1: CT/Density binary_dilation",unit='s'):
-            BinMaskConformalCSFRot= ndimage.binary_dilation(BinMaskConformalCSFRot,iterations=6)
+            BinMaskConformalCSFRot= _BinaryDilation(BinMaskConformalCSFRot,6)
             gc.collect()
         
         FinalMask[BinMaskConformalCSFRot]=4  
@@ -1225,14 +1241,12 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
         with CodeTimer("CTS:L3:S1: Final cleanup of prefocal region",unit='s'):
             FinalMask=np.flip(FinalMask,axis=2)
             Rloc = np.array(np.where(FinalMask==5)).flatten()
-            for i in range(FinalMask.shape[0]):
-                for j in range(FinalMask.shape[1]):
-                    Line=FinalMask[i,j,:Rloc[2]]
-                    bone = np.array(np.where((Line==2) | (Line==3))).flatten()
-                    if len(bone)>0:
-                        subline=Line[:bone.min()]
-                        subline[subline==4]=1
-                        FinalMask[i,j,:len(subline)]=subline
+            Prefocal=FinalMask[:,:,:Rloc[2]]
+            if Prefocal.shape[2]>0:
+                IsBone=(Prefocal==2) | (Prefocal==3)
+                FirstBone=np.where(IsBone.any(axis=2),np.argmax(IsBone,axis=2),0)
+                BeforeBone=np.arange(Prefocal.shape[2])[None,None,:]<FirstBone[:,:,None]
+                Prefocal[BeforeBone & (Prefocal==4)]=1
             
             FinalMask=np.flip(FinalMask,axis=2)
 
