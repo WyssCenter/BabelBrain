@@ -10,6 +10,8 @@ ABOUT:
 import contextlib
 import gc
 import hashlib
+import json
+import zipfile
 import os
 import platform
 import re
@@ -507,31 +509,192 @@ def _FileDigest(fname):
             h.update(chunk)
     return h.hexdigest()
 
-_SURFACE_KEY_VERSION='surfaces-v1'
+_SURFACE_KEY_VERSION='surfaces-v2'
+
+def _SurfaceMarker(charminput):
+    return os.path.join(os.path.dirname(charminput),'final_tissues_babelbrain_surfaces.txt')
+
+def _ExactMeshName(stl):
+    return os.path.splitext(stl)[0]+'_babelbrain_mesh.npz'
+
+def _SurfaceFiles(stls):
+    return list(stls)+[_ExactMeshName(f) for f in stls]
 
 def _SurfaceKey(charminput,stls):
-    return '\n'.join([_SURFACE_KEY_VERSION]+[_FileDigest(f) for f in [charminput]+list(stls)])
+    return '\n'.join([_SURFACE_KEY_VERSION]+[_FileDigest(f) for f in [charminput]+_SurfaceFiles(stls)])
 
 def _SurfacesReusable(charminput,stls,marker):
     try:
-        if not all(os.path.isfile(f) for f in [marker]+list(stls)):
+        if not all(os.path.isfile(f) for f in [marker]+_SurfaceFiles(stls)):
             return False
         with open(marker) as f:
             return f.read()==_SurfaceKey(charminput,stls)
     except OSError:
         return False
 
-def _WriteSurfaceMarker(file_manager,charminput,stls,nfaces,marker):
+def _LoadExactSurfaces(file_manager,stls):
     try:
-        for f,n in zip(stls,nfaces):
+        meshes={}
+        for f in stls:
+            with np.load(_ExactMeshName(f)) as d:
+                meshes[f]=trimesh.Trimesh(vertices=d['vertices'],faces=d['faces'],process=False)
+    except (OSError,ValueError,KeyError,zipfile.BadZipFile) as e:
+        print('Could not load exact surfaces',e)
+        return False
+    file_manager.saved_objects.update(meshes)
+    return True
+
+def _SaveExactMesh(mesh,fname):
+    tmp='%s.%d.tmp' % (fname,os.getpid())
+    try:
+        with open(tmp,'wb') as g:
+            np.savez(g,vertices=np.asarray(mesh.vertices),faces=np.asarray(mesh.faces))
+        os.replace(tmp,fname)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+def _WriteSurfaceMarker(file_manager,charminput,stls,meshes,marker):
+    try:
+        for f,m in zip(stls,meshes):
             file_manager.wait_for_file(f)
-            if os.path.getsize(f)!=84+50*n:
+            if f in file_manager.failed_saves or os.path.getsize(f)!=84+50*len(m.faces):
                 print('Surface file incomplete, not marking for reuse',f)
                 return
+            _SaveExactMesh(m,_ExactMeshName(f))
         with open(marker,'w') as f:
             f.write(_SurfaceKey(charminput,stls))
     except OSError as e:
         print('Could not write surface reuse marker',e)
+
+_COREG_KEY_VERSION='coreg-v1'
+
+def _CoregCacheFiles(file_manager,CTType):
+    of=file_manager.output_files
+    if CTType in [2,3]:
+        return [of['T1fnameBiasCorrec'],of['ZTEfnameBiasCorrec'],of['ZTEInT1W']]
+    if file_manager.coreg==1:
+        return [of['T1fnameBiasCorrec'],of['T1fname_CTRes'],of['CTInT1W']]
+    return []
+
+def _CoregMarker(file_manager,CTType):
+    if not _CoregCacheFiles(file_manager,CTType):
+        return None
+    main=file_manager.output_files['ZTEInT1W' if CTType in [2,3] else 'CTInT1W']
+    return re.sub(r'\.nii(\.gz)?$','',main)+'_babelbrain_coreg.json'
+
+def _CoregPrecursors(file_manager):
+    of=file_manager.output_files
+    return [of['ReuseSimbNIBS'],of['Skull_STL'],of['CSF_STL'],of['Skin_STL']]
+
+def _CoregParams(CTType,ElastixOptimizer,bInvertZTE,ResampleBackend):
+    params={'ElastixOptimizer':ElastixOptimizer}
+    if CTType==2:
+        params['bInvertZTE']=bool(bInvertZTE)
+    if CTType not in [2,3]:
+        params['Resample']=None if ResampleBackend is None else str(ResampleBackend)
+    return params
+
+def _CoregKey(file_manager,T1Conformal_nii,CTType,params):
+    inputs=[T1Conformal_nii,file_manager.input_files['ExtraScan'],file_manager.input_files['SimbNIBSinput']]
+    key={'version':_COREG_KEY_VERSION,
+         'CTType':int(CTType),
+         'coreg':None if CTType in [2,3] or file_manager.coreg is None else int(file_manager.coreg),
+         'params':params,
+         'precursors':file_manager.generate_checksum(_CoregPrecursors(file_manager)).decode('utf-8'),
+         'inputs':[_FileDigest(f) for f in inputs]}
+    return json.loads(json.dumps(key))
+
+def _CoregHeaderMatches(fname,key):
+    descrip=key['precursors'].encode('utf-8')
+    if len(descrip)>80:
+        return True
+    return bytes(nibabel.load(fname).header['descrip'].tobytes()).rstrip(b'\x00')==descrip
+
+def _CachedCoreg(file_manager,T1Conformal_nii,CTType,params,marker):
+    files=_CoregCacheFiles(file_manager,CTType)
+    try:
+        if marker is None or not all(os.path.isfile(f) for f in [marker]+files):
+            return None
+        with open(marker) as f:
+            entry=json.load(f)
+        key=_CoregKey(file_manager,T1Conformal_nii,CTType,params)
+        if entry.get('key')!=key or entry.get('files')!=[_FileDigest(f) for f in files]:
+            return None
+        if not _CoregHeaderMatches(files[0],key):
+            return None
+        return entry
+    except (OSError,RuntimeError,ValueError,KeyError,TypeError) as e:
+        print('Coregistration reuse check failed',e)
+        return None
+
+def _RemoveCoregMarker(marker):
+    if marker is None:
+        return
+    try:
+        os.remove(marker)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print('Could not remove previous coregistration marker',marker,e)
+
+def _WriteCoregMarker(file_manager,T1Conformal_nii,CTType,params,marker,affine):
+    try:
+        files=_CoregCacheFiles(file_manager,CTType)
+        for f in files:
+            file_manager.wait_for_file(f)
+        if any(f in file_manager.failed_saves for f in files) or not all(os.path.isfile(f) for f in files):
+            print('Coregistration files incomplete, not marking for reuse')
+            return
+        key=_CoregKey(file_manager,T1Conformal_nii,CTType,params)
+        if not _CoregHeaderMatches(files[0],key):
+            print('Coregistration files do not match their inputs, not marking for reuse')
+            return
+        entry={'key':key,'files':[_FileDigest(f) for f in files],'affine':affine}
+        tmp='%s.%d.tmp' % (marker,os.getpid())
+        try:
+            with open(tmp,'w') as f:
+                json.dump(entry,f)
+            os.replace(tmp,marker)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    except (OSError,RuntimeError,ValueError,KeyError,TypeError) as e:
+        print('Could not write coregistration reuse marker',e)
+
+def _StartCoregMarker(file_manager,T1Conformal_nii,CTType,params,marker,affine=None):
+    t=threading.Thread(target=_WriteCoregMarker,
+                       args=(file_manager,T1Conformal_nii,CTType,params,marker,affine),
+                       name='babelbrain-coreg-marker',
+                       daemon=False)
+    t.start()
+    return t
+
+def _RunCoregCached(file_manager,T1Conformal_nii,CTType,params,bForceFullRecalculation,compute):
+    marker=_CoregMarker(file_manager,CTType)
+    if marker is None:
+        return compute(),None
+    if not bForceFullRecalculation:
+        with CodeTimer("CTS:L3:S1: Checking if coregistration can be reused",unit='s'):
+            entry=_CachedCoreg(file_manager,T1Conformal_nii,CTType,params,marker)
+        if entry is not None:
+            print('Reusing bias correction and coregistration, inputs unchanged')
+            return None,entry
+    _RemoveCoregMarker(marker)
+    result=compute()
+    affine=None
+    if CTType in [2,3]:
+        affine=file_manager.saved_objects[file_manager.output_files['ZTEInT1W']].affine.tolist()
+    _StartCoregMarker(file_manager,T1Conformal_nii,CTType,params,marker,affine)
+    return result,None
+
+def _ReuseZTECoreg(file_manager,entry):
+    rT1=file_manager.output_files['T1fnameBiasCorrec']
+    rZTE=file_manager.output_files['ZTEInT1W']
+    cached=file_manager.load_file(rZTE)
+    file_manager.saved_objects[rZTE]=nibabel.Nifti1Image(cached.get_fdata(dtype=np.float32),
+                                                         np.array(entry['affine'],dtype=np.float64))
+    return rT1,rZTE
 
 def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                                 SimbNIBSType='charm',# indicate if processing was done with charm or headreco
@@ -646,6 +809,10 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
             tissues = S1_file_manager.load_file(inputfilenames['SimbNIBSinput'])
             tissues = S1_file_manager.nibabel_to_sitk(tissues)
             TMaskItk = tissues > 0
+            reuse_stls=[skin_stl,csf_stl,skull_stl]
+            if not (_SurfacesReusable(inputfilenames['SimbNIBSinput'],reuse_stls,_SurfaceMarker(inputfilenames['SimbNIBSinput'])) and
+                    _LoadExactSurfaces(S1_file_manager,reuse_stls)):
+                print('Exact surfaces not available, using STL files')
         else:
             #while charm is much more powerful to segment skull regions, we need to calculate the meshes ourselves
             charminput = inputfilenames['SimbNIBSinput']
@@ -660,12 +827,13 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
             BoneRegion=(charmdata>0) & (charmdata!=5) #this mimics what the old headreco does for bone
             CSFRegion=(charmdata==1) | (charmdata==2) | (charmdata==3) | (charmdata==9) #this mimics what the old headreco does for skin
             surface_stls=[skin_stl,csf_stl,skull_stl]
-            surface_marker=os.path.join(os.path.dirname(charminput),'final_tissues_babelbrain_surfaces.txt')
-            if not bForceFullRecalculation and _SurfacesReusable(charminput,surface_stls,surface_marker):
+            surface_marker=_SurfaceMarker(charminput)
+            if not bForceFullRecalculation and _SurfacesReusable(charminput,surface_stls,surface_marker) and \
+                    _LoadExactSurfaces(S1_file_manager,surface_stls):
                 print('Reusing skin, csf and bone surfaces, segmentation unchanged')
             else:
                 bSurfaceFilesCleared=True
-                for f in [surface_marker]+surface_stls:
+                for f in [surface_marker]+_SurfaceFiles(surface_stls):
                     try:
                         os.remove(f)
                     except FileNotFoundError:
@@ -706,7 +874,7 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                 if bSurfaceFilesCleared:
                     threading.Thread(target=_WriteSurfaceMarker,
                                      args=(S1_file_manager,charminput,surface_stls,
-                                           [len(m.faces) for m in (skin_mesh,csf_mesh,skull_mesh)],surface_marker),
+                                           [m.copy() for m in (skin_mesh,csf_mesh,skull_mesh)],surface_marker),
                                      daemon=False).start()
 
             S1_file_manager.save_file(file_data=None,filename=outputfilenames['ReuseSimbNIBS'],precursor_files=inputfilenames.values())
@@ -1044,17 +1212,26 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                     S1_file_manager.save_file(file_data=fct,filename=outputfilenames['ReuseMask'],precursor_files=outputfilenames['T1WinCT'])
 
             rCTdata=rCT.get_fdata(dtype=np.float32)
+            if CTType in [1,2,3]:
+                rCTdata[rCTdata>HUCapThreshold]=HUCapThreshold
         else:
+            coreg_params=_CoregParams(CTType,ElastixOptimizer,bInvertZTE,
+                                      None if ResampleFilter is None else ResampleFilterCOMPUTING_BACKEND)
             if CTType in [2,3]:
                 print('Processing ZTE/PETRA to pCT')
                 bIsPetra = CTType==3
                 with CodeTimer("CTS:L3:S1: Bias and coregistration ZTE/PETRA to T1",unit='s'):
-                    rT1,rZTE = CTZTEProcessing.BiasCorrecAndCoreg(T1Conformal_nii,
-                                                                  TMaskItk,
-                                                                  S1_file_manager,
-                                                                  ElastixOptimizer,
-                                                                  bIsPetra=bIsPetra,
-                                                                  bInvertZTE=bInvertZTE)
+                    coreg_result,coreg_cached=_RunCoregCached(S1_file_manager,T1Conformal_nii,CTType,coreg_params,bForceFullRecalculation,
+                                                              lambda: CTZTEProcessing.BiasCorrecAndCoreg(T1Conformal_nii,
+                                                                                                          TMaskItk,
+                                                                                                          S1_file_manager,
+                                                                                                          ElastixOptimizer,
+                                                                                                          bIsPetra=bIsPetra,
+                                                                                                          bInvertZTE=bInvertZTE))
+                    if coreg_cached is None:
+                        rT1,rZTE=coreg_result
+                    else:
+                        rT1,rZTE=_ReuseZTECoreg(S1_file_manager,coreg_cached)
                 with CodeTimer("CTS:L3:S1: Conversion ZTE/PETRA to pCT",unit='s'):
                     rCT = CTZTEProcessing.ConvertZTE_PETRA_pCT(rT1,
                                                                rZTE,
@@ -1071,11 +1248,14 @@ def GetSkullMaskFromSimbNIBSSTL(SimbNIBSDir='4007/4007_keep/m2m_4007_keep/',
                 gc.collect()
             else:
                 with CodeTimer("CTS:L3:S1: Coregistration CT to T1",unit='s'):
-                    rCT = CTZTEProcessing.CTCorreg(T1Conformal_nii,
-                                                   S1_file_manager,
-                                                   ElastixOptimizer,
-                                                   ResampleFilter,
-                                                   ResampleFilterCOMPUTING_BACKEND)
+                    rCT,coreg_cached=_RunCoregCached(S1_file_manager,T1Conformal_nii,CTType,coreg_params,bForceFullRecalculation,
+                                                     lambda: CTZTEProcessing.CTCorreg(T1Conformal_nii,
+                                                                                      S1_file_manager,
+                                                                                      ElastixOptimizer,
+                                                                                      ResampleFilter,
+                                                                                      ResampleFilterCOMPUTING_BACKEND))
+                    if coreg_cached is not None:
+                        rCT=S1_file_manager.load_file(outputfilenames['CTInT1W'])
                 gc.collect()
             rCTdata=rCT.get_fdata(dtype=np.float32)
             hist = np.histogram(rCTdata[rCTdata>TypeThresold],bins=15)

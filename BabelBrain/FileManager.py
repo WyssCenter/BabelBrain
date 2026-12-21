@@ -39,6 +39,7 @@ class FileManager:
         self.prefix = prefix
         self.coreg = coreg
         self.saved_objects = {}
+        self.failed_saves = set()
 
         if current_CT_type != 0: # Not T1W Only
             self.HU_threshold = current_HUT
@@ -515,7 +516,9 @@ class FileManager:
             elif ext == '.txt':
                 with open(filename, 'w') as file:
                     file.write(file_data)
+            self.failed_saves.discard(filename)
         except Exception as e:
+            self.failed_saves.add(filename)
             logger.error(f"Error saving {filename}: {e}")
         finally:
             logger.info(f"{filename} finished saving")
