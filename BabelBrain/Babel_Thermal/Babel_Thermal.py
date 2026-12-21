@@ -1333,6 +1333,7 @@ class Babel_Thermal(QWidget):
             self._AddMergedResultsTab()
         else:
             self._showMatplotlibVisualization()
+            self._MainApp.Plugins.notify('on_step3_results',self._MainApp,self._TrajectoryNumber)
         self.UpdateCombineResultsButton()
 
     def _AddMergedResultsTab(self):

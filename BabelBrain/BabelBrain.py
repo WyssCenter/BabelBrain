@@ -81,6 +81,7 @@ from Utils.speed_options import GRID_SOS_LONGITUDINAL, ResolveSpeedOptions
 from ClockDialog import ClockDialog
 from Utils.paths import resource_path
 from Telemetry.Telemetry import send_telemetry
+from Plugins import PluginManager
 from datetime import datetime, timezone
 
 
@@ -674,6 +675,9 @@ class BabelBrain(QWidget):
         self.LogTelemetry(f'CTS:L1: GPU: {Backend} {ComputingDevice}')
         self.LogTelemetry(f"CTS:L4: Device: {self.Config['TxSystem']}")
         self.SendTelemetry()
+
+        self.Plugins=PluginManager()
+        self.Plugins.load(self)
         
         
     def showEvent(self, event):
@@ -1822,6 +1826,7 @@ class BabelBrain(QWidget):
         self._NiftiSkull[NTraj]=NiftiSkull
         self._NiftiWater[NTraj]=NiftiWater
         self._UpdateVTKAcResults(NTraj)
+        self.Plugins.notify('on_step2_results',self,NTraj)
 
     def UpdateNiftiTemperatureResults(self,NiftiIntensity,NiftiTemperature,NTraj):
         self._NiftiIntensity[NTraj]=NiftiIntensity
