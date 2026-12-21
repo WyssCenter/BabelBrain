@@ -39,8 +39,20 @@ except ImportError:
     def _rec_artifact(_p, **_k):
         return _p
 from TranscranialModeling.babel_integration.babel_integration_helpers import *
+from Utils.speed_options import (DEFAULT_ALPHA_CFL, DEFAULT_GRID_SOS_BASIS, GRID_SOS_LONGITUDINAL,
+                                 AcousticTag, MaskTag, ValidateAlphaCFL, ValidateGridSoSBasis)
 
 PModel = PropagationModel()
+
+def CudaManualLocalSize():
+    try:
+        from importlib.metadata import version
+        major, minor = (int(v) for v in version('BabelViscoFDTD').split('.')[:2])
+    except Exception:
+        return None
+    if (1, 2) <= (major, minor) < (1, 3):
+        return np.array([32, 4, 1], np.int32)
+    return None
 
 class RUN_SIM_BASE(object):
     '''
@@ -98,9 +110,15 @@ class RUN_SIM_BASE(object):
                                     'ShearAtt':0.0}, #Np/m
                 InputFocusStart='',
                 TxSystem='',
+                AlphaCFL=DEFAULT_ALPHA_CFL,
+                GridSoSBasis=DEFAULT_GRID_SOS_BASIS,
                 **kargs):
         
         global bGPU_INITIALIZED
+        AlphaCFL=ValidateAlphaCFL(AlphaCFL)
+        ValidateGridSoSBasis(GridSoSBasis)
+        MaskSuffix=MaskTag(GridSoSBasis)
+        AcSuffix=AcousticTag(GridSoSBasis,AlphaCFL)
         
         if not bGPU_INITIALIZED:
             if COMPUTING_BACKEND==1:
@@ -118,19 +136,18 @@ class RUN_SIM_BASE(object):
             for Frequency in Frequencies:
                 fstr='_%ikHz_' %(int(Frequency/1e3))
                 
-                AlphaCFL=0.5
                 for PPW in basePPW:
                     ppws='%iPPW_' % PPW
                     SensorSubSampling=0 #this will force to recalculaet
 
                     prefix=basedir+ID+os.sep
-                    MASKFNAME=prefix+target+fstr+ppws+ 'BabelViscoInput.nii.gz'
+                    MASKFNAME=prefix+target+fstr+ppws+MaskSuffix+ 'BabelViscoInput.nii.gz'
                     
                     print (MASKFNAME)
                     if bUseCT:
-                        CTFNAME=prefix+target+fstr+ppws+ 'CT.nii.gz'
+                        CTFNAME=prefix+target+fstr+ppws+MaskSuffix+ 'CT.nii.gz'
                         if bExtractAirRegions:
-                            AIRMASK=prefix+target+fstr+ppws+ 'AirRegions.nii.gz'
+                            AIRMASK=prefix+target+fstr+ppws+MaskSuffix+ 'AirRegions.nii.gz'
                             print('Using air mask regions',AIRMASK)
                         else:
                             AIRMASK=None
@@ -138,11 +155,11 @@ class RUN_SIM_BASE(object):
                         CTFNAME=None
                         AIRMASK=None
 
-                    FILENAMES=OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly)
+                    FILENAMES=OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly,AcSuffix)
                     FILENAMESWater=None
                     if bUseRayleighForWater:
                         # we store also the filenames for water only
-                        FILENAMESWater=OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,True)
+                        FILENAMESWater=OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,True,AcSuffix)
                     cname=FILENAMES['DataForSim']
                     print(cname)
                     OutNames.append(cname)
@@ -162,6 +179,7 @@ class RUN_SIM_BASE(object):
                                                     basePPW=PPW,
                                                     SensorSubSampling=SensorSubSampling,
                                                     AlphaCFL=AlphaCFL,
+                                                    GridSoSBasis=GridSoSBasis,
                                                     bWaterOnly=bWaterOnly,
                                                     TxMechanicalAdjustmentX=TxMechanicalAdjustmentX,
                                                     TxMechanicalAdjustmentY=TxMechanicalAdjustmentY,
@@ -224,7 +242,7 @@ class RUN_SIM_BASE(object):
                 raise ValueError('TEST_FORCE_ERROR_BABEL_STEP2 was set to 1')
         return OutNames
     
-def OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly):
+def OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly,speedtag=''):
     #this create a centralized filenaming of output files that can be used in GUI and in the simulations
     if bWaterOnly:
         waterPrefix='Water_'
@@ -235,7 +253,7 @@ def OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly):
     fstr='_%ikHz_' %(int(Frequency/1e3))
     ppws='%iPPW_' % PPW
     
-    outName=target+fstr+ppws+extrasuffix
+    outName=target+fstr+ppws+speedtag+extrasuffix
     CPREFIX = bdir+os.sep+outName+waterPrefix
     OUT_FNAMES={}
     OUT_FNAMES['outName']=outName
@@ -300,8 +318,10 @@ class BabelFTD_Simulations_BASE(object):
                  OptimizedWeightsFile='',
                  AIRMASK=None,
                  TxSystem='',
+                 GridSoSBasis=DEFAULT_GRID_SOS_BASIS,
                  **kargs):
         self._MASKFNAME=MASKFNAME
+        self._GridSoSBasis=ValidateGridSoSBasis(GridSoSBasis)
 
         if 'BABEL_PYTEST_QFACTOR' in os.environ:
             QCorrection=float(os.environ['BABEL_PYTEST_QFACTOR'])
@@ -525,7 +545,8 @@ class BabelFTD_Simulations_BASE(object):
                                             AlphaCFL=self._AlphaCFL,
                                             bWaterOnly=self._bWaterOnly,
                                             bForceHomogenousMedium=self._bForceHomogenousMedium,
-                                            BenchmarkTestFile=self._BenchmarkTestFile)
+                                            BenchmarkTestFile=self._BenchmarkTestFile,
+                                            GridSoSBasis=self._GridSoSBasis)
         gc.collect()
         if DensityCTMap is not None:
             SubCTMap=DensitCTMapOrig[self._SIM_SETTINGS._XShrink_L:self._SIM_SETTINGS._upperXR,
@@ -927,7 +948,8 @@ class SimulationConditionsBASE(object):
     def UpdateConditions(self, SkullMaskNii,AlphaCFL=1.0,bWaterOnly=False,
                          bForceHomogenousMedium=False,
                          BenchmarkTestFile='',
-                         DomeType=False):
+                         DomeType=False,
+                         GridSoSBasis=DEFAULT_GRID_SOS_BASIS):
         '''
         Update simulation conditions, including calculation of spatial/temporal steps,
         domain size, and material maps.
@@ -946,11 +968,24 @@ class SimulationConditionsBASE(object):
             Path to a benchmark test file (default is '').
         DomeType: bool, optional
             If True, the whole transducer should fit inside the simulation domain (default is False).
+        GridSoSBasis: str, optional
+            'shear' sizes the grid from the smallest speed of sound including shear (default),
+            'longitudinal' from the smallest longitudinal speed of sound; only valid for materials without shear.
         '''
+        ValidateGridSoSBasis(GridSoSBasis)
         MatArray=self.ReturnArrayMaterial()
         SmallestSOS=np.sort(MatArray[:,1:3].flatten())
         iS=np.where(SmallestSOS>0)[0]
-        if len(BenchmarkTestFile)==0:
+        if len(BenchmarkTestFile)==0 and GridSoSBasis==GRID_SOS_LONGITUDINAL:
+            if np.any(MatArray[:,2]>0):
+                raise ValueError('Longitudinal grid sizing requires materials without shear, but the material list has shear speeds of sound')
+            SmallestSOS=GetGridSOS(self._Frequency,GridSoSBasis)
+            SmallestLongSOS=np.min(MatArray[:,1][MatArray[:,1]>0])
+            if SmallestLongSOS<SmallestSOS:
+                print('*'*40)
+                print('Warning: smallest longitudinal speed of sound in materials (%f) is below the grid sizing speed of sound (%f)' % (SmallestLongSOS,SmallestSOS))
+                print('*'*40)
+        elif len(BenchmarkTestFile)==0:
             SmallestSOS=np.min([SmallestSOS[iS[0]],GetSmallestSOS(self._Frequency,bShear=True)])
         else:
             InputDataBenchmark=ReadFromH5py(BenchmarkTestFile)
@@ -1474,6 +1509,12 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
             Oy=np.zeros(self._MaterialMap.shape) 
             Oz=np.ones(self._MaterialMap.shape)/self._FactorConvPtoU
 
+        ExtraSolverArgs={}
+        if COMPUTING_BACKEND==1:
+            LocalSize=CudaManualLocalSize()
+            if LocalSize is not None:
+                ExtraSolverArgs['ManualLocalSize']=LocalSize
+
         if bRefocused==False:      
             self._Sensor,LastMap,self._DictPeakValue,InputParam=PModel.StaggeredFDTD_3D_with_relaxation(
                                                              self._MaterialMap,
@@ -1502,7 +1543,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                              QCorrection=self._QCorrection,
                                                              SensorSubSampling=self._SensorSubSampling,
                                                              SensorStart=self._SensorStart,
-                                                             ReflectorMask=self._SubAirRegions)
+                                                             ReflectorMask=self._SubAirRegions,
+                                                             **ExtraSolverArgs)
             
             print('self._DictPeakValue',self._DictPeakValue['Pressure'].max())
             
@@ -1535,7 +1577,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                                  QCorrection=self._QCorrection,
                                                                  SensorSubSampling=self._SensorSubSampling,
                                                                  SensorStart=self._SensorStart,
-                                                                 ReflectorMask=self._SubAirRegions)
+                                                                 ReflectorMask=self._SubAirRegions,
+                                                                 **ExtraSolverArgs)
                 self._InputParamBack=InputParam['IndexSensorMap']
         else:
             self._SensorRefocus,_,self._DictPeakValueRefocus,InputParam=PModel.StaggeredFDTD_3D_with_relaxation(
@@ -1565,7 +1608,8 @@ elif self._bTightNarrowBeamDomain and "{0}" != "Z" :
                                                              QCorrection=self._QCorrection,
                                                              SensorSubSampling=self._SensorSubSampling,
                                                              SensorStart=self._SensorStart,
-                                                             ReflectorMask=self._SubAirRegions)
+                                                             ReflectorMask=self._SubAirRegions,
+                                                             **ExtraSolverArgs)
             self._InputParamRefocus=InputParam['IndexSensorMap']
 
         print('self._DictPeakValue keys',self._DictPeakValue.keys())

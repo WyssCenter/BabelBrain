@@ -638,7 +638,8 @@ class Babel_Thermal(QWidget):
                                                     combination['DC'],
                                                     self.Config['BaseIsppa'],
                                                     combination['PRF'],
-                                                    combination['Repetitions'])+'.h5'
+                                                    combination['Repetitions'],
+                                                    self._MainApp.GetSpeedOptions()['BHTEdt'])+'.h5'
 
             if os.path.isfile(ThermalName):
                 PrevFiles.append(ThermalName)
@@ -831,7 +832,8 @@ class Babel_Thermal(QWidget):
                                                         combination['DC'],
                                                         self.Config['BaseIsppa'],
                                                         combination['PRF'],
-                                                        combination['Repetitions'])+'.h5'
+                                                        combination['Repetitions'],
+                                                        self._MainApp.GetSpeedOptions()['BHTEdt'])+'.h5'
                 if not os.path.isfile(ThermalName):
                     # The thermal result does not exist yet. This fires when a
                     # parameter-change signal (e.g. UpdateIsppaWater) triggers a
@@ -1659,6 +1661,7 @@ class RunThermalSim(QObject):
         kargs['bConcatenateSimulations']=self._mainApp.ThermalSim.Config['bConcatenateSimulations']
         kargs['bMergedSimulation']=self._bMergedSimulation
         kargs['MergedPressureRatio']=self._MergedPressureRatio
+        kargs['BHTEdt']=self._mainApp.GetSpeedOptions()['BHTEdt']
 
         kargs['TxSystem']=self._mainApp.Config['TxSystem']
         if kargs['TxSystem'] in ['CTX_500','CTX_250','DPX_500','DPXPC_300','CTX_250_2ch',

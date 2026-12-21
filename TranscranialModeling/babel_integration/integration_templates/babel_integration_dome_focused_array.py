@@ -227,11 +227,13 @@ class SimulationConditions(SimulationConditionsBASE):
     def UpdateConditions(self, SkullMaskNii,AlphaCFL=1.0,bWaterOnly=False,
                          bForceHomogenousMedium=False,
                          BenchmarkTestFile='',
-                         DomeType=False):
+                         DomeType=False,
+                         GridSoSBasis='shear'):
         super().UpdateConditions(SkullMaskNii,AlphaCFL=AlphaCFL,bWaterOnly=bWaterOnly,
                          bForceHomogenousMedium=bForceHomogenousMedium,
                          BenchmarkTestFile=BenchmarkTestFile,
-                         DomeType=True)
+                         DomeType=True,
+                         GridSoSBasis=GridSoSBasis)
         
 
     def GenTx(self,PPWSurface=None,PPWSurfaceHighRes=None):

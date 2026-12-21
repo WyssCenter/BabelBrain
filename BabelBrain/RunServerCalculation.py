@@ -24,6 +24,7 @@ single-trajectory case; Steps 2/3 and multi-trajectory / persistent sessions
 follow. Reuses client_functions.py (HTTP helpers) and RemoteServers.py.
 """
 import os
+import re
 import tempfile
 import time
 import traceback
@@ -100,12 +101,24 @@ def acoustic_carryover_files(cfg, prefix_path):
             prefix_path + 'FullElasticSolutionPhase_Sub_NORM.nii.gz']
 
 
-def thermal_carryover_files(cfg, prefix_path):
+def thermal_carryover_files(cfg, prefix_path, BHTEdt=0.01):
     """Step-3 outputs the server needs to RELOAD a trajectory's thermal result (so
     a thermal COMBINE can run) when it was reloaded locally. The exact filename
     depends on the Isppa/DC/PRF/Duration combination, so glob the ThermalField
-    results for this trajectory's prefix."""
-    return sorted(glob(prefix_path + '*ThermalField*.h5'))
+    results for this trajectory's prefix, keeping only those computed with the
+    same speed options."""
+    from Utils.speed_options import BHTEdtTag
+    dttag = BHTEdtTag(BHTEdt)
+    files = []
+    for f in sorted(glob(prefix_path + '*ThermalField*.h5')):
+        rest = f[len(prefix_path):]
+        if rest.startswith('LSoS_') or re.match(r'CFL\d', rest):
+            continue
+        head = rest.split('-ThermalField')[0]
+        bOtherDt = re.search(r'-dt\d+\.\d+s$', head) is not None
+        if (dttag == '' and not bOtherDt) or (dttag != '' and head.endswith(dttag)):
+            files.append(f)
+    return files
 
 
 def merged_acoustic_carryover_files(cfg, merged_prefix_path):
@@ -247,6 +260,18 @@ class RunServerCalculation(QObject):
         current = cf._req("GET","/currentconfig")
         cfg = dict(self._mainApp.Config or {})
         retcfg={k: (cfg[k] if k in cfg else dv) for k, dv in default.items()}
+        from Utils.speed_options import SPEED_OPTION_DEFAULTS
+        speed=self._mainApp.GetSpeedOptions()
+        for k in SPEED_OPTION_DEFAULTS:
+            if k in default:
+                retcfg[k]=speed[k]
+        unsupported=[k for k, dv in SPEED_OPTION_DEFAULTS.items()
+                     if k not in default and speed[k] != dv]
+        if unsupported:
+            raise RemoteNotReady("Server '%s' does not support the speed options %s; reset them to "
+                                 "their defaults in Advanced Options to run remotely."
+                                 % ((self._mainApp.Config.get('RemoteServer') or {}).get('name', 'remote'),
+                                    ", ".join(unsupported)))
         # we just need to recover SimNIBS path as in the server, along with PlanTUS 
         for k in ['SimbNINBSRoot','PlanTUSRoot']:
             retcfg[k]=current[k]
@@ -593,7 +618,7 @@ class RunServerCalculation(QObject):
         m, cfg = self._mainApp, self._mainApp.Config
         files = []
         for traj in range(len(cfg['ID'])):     # planning reload chains all trajectories
-            files += planning_carryover_files(cfg, m._prefix_path[traj])
+            files += planning_carryover_files(cfg, m._mask_prefix_path[traj])
         print('[remote] priming planning (reload all trajectories from carry-over)')
         self._reload(sess, 'planning', self._planning_steps(), files)
         sess['planning'] = True
@@ -628,7 +653,7 @@ class RunServerCalculation(QObject):
         if traj in sess['thermal']:
             return
         m, cfg = self._mainApp, self._mainApp.Config
-        files = thermal_carryover_files(cfg, m._prefix_path[traj])
+        files = thermal_carryover_files(cfg, m._prefix_path[traj], m.GetSpeedOptions()['BHTEdt'])
         print('[remote] priming thermal trajectory %d (reload from carry-over)' % traj)
         self._reload(sess, 'thermal',
                      [{'action': 'select_trajectory', 'index': traj},

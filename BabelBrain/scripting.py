@@ -15,6 +15,7 @@ A script is plain Python. These names are injected into its global scope
     wait_until, wait                     -> pump the Qt loop while work runs
     auto_answer_dialogs, restore_dialogs -> canned answers for modal QMessageBox
     check_no_error, fail                 -> integration-test helpers
+    set_speed_options                    -> opt-in grid / CFL / thermal time-step options
     QMessageBox
 
 Typical integration script::
@@ -130,6 +131,23 @@ def check_no_error(bb):
     Call after each wait_until in an integration test."""
     if getattr(bb, 'testing_error', False):
         raise ScriptError("BabelBrain reported testing_error=True")
+
+
+def set_speed_options(bb, grid_sos_basis=None, alpha_cfl=None, bhte_dt=None):
+    """Set the opt-in speed options in bb.Config (None keeps the current value).
+
+    grid_sos_basis: 'shear' (default) or 'longitudinal' (CT/ZTE/PETRA inputs only);
+    alpha_cfl: FDTD CFL factor, 0.5 (default) to 0.9; bhte_dt: thermal time step
+    in s, 0.01 (default) to 0.1. Values are validated; they take effect from the
+    next Step 1 run. Returns bb."""
+    from Utils.speed_options import ValidateAlphaCFL, ValidateBHTEdt, ValidateGridSoSBasis
+    if grid_sos_basis is not None:
+        bb.Config['GridSoSBasis'] = ValidateGridSoSBasis(grid_sos_basis)
+    if alpha_cfl is not None:
+        bb.Config['AlphaCFL'] = ValidateAlphaCFL(alpha_cfl)
+    if bhte_dt is not None:
+        bb.Config['BHTEdt'] = ValidateBHTEdt(bhte_dt)
+    return bb
 
 
 def reset_advanced_config(bb):
@@ -279,6 +297,10 @@ def _post_construct(bb, inputs):
         w.USPPWSpinBox.setProperty('UserData', int(inputs['ppw']))
     if inputs.get('hu_threshold') is not None and hasattr(w, 'HUThresholdSpinBox'):
         w.HUThresholdSpinBox.setValue(int(inputs['hu_threshold']))
+    set_speed_options(bb,
+                      grid_sos_basis=inputs.get('grid_sos_basis'),
+                      alpha_cfl=inputs.get('alpha_cfl'),
+                      bhte_dt=inputs.get('bhte_dt'))
 
 
 def launch(base_config=None, **inputs):
@@ -287,7 +309,8 @@ def launch(base_config=None, **inputs):
     Recognised keys: t1w, trajectory, trajectory_type, simbnibs, simbnibs_type,
     ct_type, ct, coreg_ct, ct_mapping, thermal_profile, transducer,
     is_custom_tx, gpu, backend, computing, multipoint_type, multipoint,
-    frequency_khz, ppw, hu_threshold, output_path. `base_config` (a saved-selection dict) seeds any field not
+    frequency_khz, ppw, hu_threshold, output_path, grid_sos_basis, alpha_cfl,
+    bhte_dt. `base_config` (a saved-selection dict) seeds any field not
     given in **inputs. Returns the shown BabelBrain widget."""
     sf = build_selfiles(inputs, base_config=base_config)
     bb = _babel_main().BabelBrain(sf, AltOutputFilesPath=inputs.get('output_path'))
@@ -366,6 +389,7 @@ def make_namespace(use_last_selection=False):
         'restore_dialogs': restore_dialogs,
         'check_no_error': check_no_error,
         'reset_advanced_config': reset_advanced_config,
+        'set_speed_options': set_speed_options,
         'fail': fail,
         'QMessageBox': QMessageBox,
     }

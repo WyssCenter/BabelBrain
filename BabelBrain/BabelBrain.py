@@ -77,6 +77,7 @@ from BrainsightTrajectory import BrainsightTrajectory
 from GUIComponents.custom_transducer_dialog import CUSTOM_TRANSDUCER_PREFIX
 
 from Options.Options import AdvancedOptions, OptionalParams, ApplyAdvancedConfig
+from Utils.speed_options import GRID_SOS_LONGITUDINAL, ResolveSpeedOptions
 from ClockDialog import ClockDialog
 from Utils.paths import resource_path
 from Telemetry.Telemetry import send_telemetry
@@ -1041,12 +1042,24 @@ class BabelBrain(QWidget):
         self._BasePPW =BasePPW
 
     
+        self._SpeedOptions=ResolveSpeedOptions(self.Config)
+        if self._SpeedOptions['Warning'] is not None:
+            print('*'*40)
+            print('Warning: '+self._SpeedOptions['Warning'])
+            print('*'*40)
+        print('Speed options in use',{k:self._SpeedOptions[k] for k in ['GridSoSBasis','AlphaCFL','BHTEdt']})
+        MaskTag=self._SpeedOptions['MaskTag']
+        AcousticTag=self._SpeedOptions['AcousticTag']
+
         #we prepare paths
-        self._prefix=[ p + '_' + self.Config['TxSystem'] +'_%ikHz_%iPPW_' %(int(Frequency/1e3),BasePPW) for p in self.Config['ID']]
-        self._merged_prefix = '+'.join(self.Config['ID']) +'_'+ self.Config['TxSystem'] +'_%ikHz_%iPPW_' %(int(Frequency/1e3),BasePPW)
+        BasePrefix=[ p + '_' + self.Config['TxSystem'] +'_%ikHz_%iPPW_' %(int(Frequency/1e3),BasePPW) for p in self.Config['ID']]
+        self._mask_prefix=[p+MaskTag for p in BasePrefix]
+        self._prefix=[p+AcousticTag for p in BasePrefix]
+        self._merged_prefix = '+'.join(self.Config['ID']) +'_'+ self.Config['TxSystem'] +'_%ikHz_%iPPW_' %(int(Frequency/1e3),BasePPW) + AcousticTag
+        self._mask_prefix_path=[self.Config['OutputFilesPath']+os.sep+p for p in self._mask_prefix]
         self._prefix_path=[self.Config['OutputFilesPath']+os.sep+p for p in self._prefix]
         self._merged_prefix_path = self.Config['OutputFilesPath']+os.sep+self._merged_prefix
-        self._outnameMask=[p+'BabelViscoInput.nii.gz' for p in self._prefix_path]
+        self._outnameMask=[p+'BabelViscoInput.nii.gz' for p in self._mask_prefix_path]
         self._T1W_resampled_fname=[p.split('BabelViscoInput.nii.gz')[0]+'T1W_Resampled.nii.gz' for p in self._outnameMask]
         
         self._MaskNib =[None]*len(self.Config['ID'])
@@ -1062,7 +1075,7 @@ class BabelBrain(QWidget):
         self._NiftiTemperature =[None]*len(self.Config['ID'])
 
         combinedID='+'.join(self.Config['ID'])
-        self._trackingtimefile = self.Config['OutputFilesPath']+os.sep+combinedID+'_%ikHz_%iPPW_' %(int(Frequency/1e3),BasePPW)+'ExecutionTimes.yml'
+        self._trackingtimefile = self.Config['OutputFilesPath']+os.sep+combinedID+'_%ikHz_%iPPW_' %(int(Frequency/1e3),BasePPW)+self._SpeedOptions['TimingTag']+'ExecutionTimes.yml'
 
         self._TrajectoryNumber=0
         #we run first trajectory, most cases it will be only one
@@ -1520,7 +1533,7 @@ class BabelBrain(QWidget):
         AirMask=None
         if self.Config['bUseCT']:
             CTData=np.flip(self._NiftiCT[self._TrajectoryNumber].get_fdata(dtype=np.float32),axis=2)
-            if self.Config['bExtractAirRegions'] and os.path.exists(self._prefix_path[self._TrajectoryNumber]+'AirRegions.nii.gz'):
+            if self.Config['bExtractAirRegions'] and os.path.exists(self._mask_prefix_path[self._TrajectoryNumber]+'AirRegions.nii.gz'):
                 AirMask=np.flip(self._NiftiAirMask[self._TrajectoryNumber].get_fdata(dtype=np.float32),axis=2)
         
         FinalMask=np.flip(self.FinalMaskRaw[self._TrajectoryNumber],axis=2)
@@ -1722,12 +1735,12 @@ class BabelBrain(QWidget):
         self._T1WNib[self._TrajectoryNumber]=T1W
 
         if self.Config['bUseCT']:
-            self._NiftiCT[self._TrajectoryNumber]=nibabel.load(self._prefix_path[self._TrajectoryNumber]+'CT.nii.gz')
-            AllBoneHU = np.load(self._prefix_path[self._TrajectoryNumber]+'CT-cal.npz')['UniqueHU']
+            self._NiftiCT[self._TrajectoryNumber]=nibabel.load(self._mask_prefix_path[self._TrajectoryNumber]+'CT.nii.gz')
+            AllBoneHU = np.load(self._mask_prefix_path[self._TrajectoryNumber]+'CT-cal.npz')['UniqueHU']
             CTData=AllBoneHU[self._NiftiCT[self._TrajectoryNumber].get_fdata().astype(int)].astype(np.float32)
             self._NiftiCT[self._TrajectoryNumber]=nibabel.Nifti1Image(CTData,affine=self._NiftiCT[self._TrajectoryNumber].affine,header=self._NiftiCT[self._TrajectoryNumber].header)               
-            if self.Config['bExtractAirRegions'] and os.path.exists(self._prefix_path[self._TrajectoryNumber]+'AirRegions.nii.gz'):
-                self._NiftiAirMask[self._TrajectoryNumber]=nibabel.load(self._prefix_path[self._TrajectoryNumber]+'AirRegions.nii.gz')
+            if self.Config['bExtractAirRegions'] and os.path.exists(self._mask_prefix_path[self._TrajectoryNumber]+'AirRegions.nii.gz'):
+                self._NiftiAirMask[self._TrajectoryNumber]=nibabel.load(self._mask_prefix_path[self._TrajectoryNumber]+'AirRegions.nii.gz')
             
         self._BackgroundColorFigures=np.array(get_color_at(self.Widget.tabWidget,10,10))/255
         self._showMatplotlibVisualization(bDeleteOnly)
@@ -2046,7 +2059,15 @@ class BabelBrain(QWidget):
             elif self.Config['CTType']==4:
                 kargs['bDensity']=True
         kargs['OptimizedWeightsFile']=self.Config['TxOptimizedWeights'][self.Config['TxSystem']]
+        SpeedOptions=self.GetSpeedOptions()
+        kargs['GridSoSBasis']=SpeedOptions['GridSoSBasis']
+        kargs['AlphaCFL']=SpeedOptions['AlphaCFL']
         return kargs
+
+    def GetSpeedOptions(self):
+        if getattr(self,'_SpeedOptions',None) is None:
+            self._SpeedOptions=ResolveSpeedOptions(self.Config)
+        return self._SpeedOptions
     
     def LogTelemetry(self,entry):
         msgLevel = int(entry.split(':')[1][1])
@@ -2119,14 +2140,15 @@ class RunMaskGeneration(QObject):
         T1W= self._mainApp.Config['T1W']
 
         Frequency=  self._mainApp._Frequency
-        SmallestSoS= GetSmallestSOS(Frequency,bShear=True)
+        GridSoSBasis=self._mainApp.GetSpeedOptions()['GridSoSBasis']
+        SmallestSoS= GetSmallestSOS(Frequency,bShear=True,bLongitudinalOnly=(GridSoSBasis==GRID_SOS_LONGITUDINAL))
 
         BasePPW=self._mainApp._BasePPW
         SpatialStep=np.round(SmallestSoS/Frequency/BasePPW*1e3,3) #step of mask to reconstruct , mm
         self.logTelemetry.emit(f"CTS:L3:S1: Frequency={Frequency} PPW={BasePPW}")
         print("Frequency, SmallestSoS, BasePPW,SpatialStep",Frequency, SmallestSoS, BasePPW,SpatialStep)
 
-        prefix=self._mainApp._prefix[self._mainApp._TrajectoryNumber]
+        prefix=self._mainApp._mask_prefix[self._mainApp._TrajectoryNumber]
         TrajectoryNumber=self._mainApp._TrajectoryNumber
         print("Config['Mat4Trajectory']",self._mainApp.Config['Mat4Trajectory'])
 
@@ -2169,7 +2191,8 @@ class RunMaskGeneration(QObject):
                                                     'TxOptimizedWeights',
                                                     'PlanTUSRoot',
                                                     'TelemetryLevel',
-                                                    'NumberTransducers']:
+                                                    'NumberTransducers',
+                                                    'GridSoSBasis','AlphaCFL','BHTEdt']:
                 return True
             else:
                 return False

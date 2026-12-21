@@ -36,6 +36,7 @@ except ImportError:
     def _rec_artifact(_p, **_k):
         return _p
 from Utils.paths import bundle_root
+from Utils.speed_options import GRID_SOS_LONGITUDINAL
 
 np.seterr(divide='raise')
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -166,7 +167,7 @@ for f in np.arange(100e3,1125e3,5e3):
     Material=CalcMaterialFreq(f)
     MatFreq[f]=Material
 
-def GetSmallestSOS(frequency,bShear=False):
+def GetSmallestSOS(frequency,bShear=False,bLongitudinalOnly=False):
     if frequency not in MatFreq:
         MatFreq[frequency]=CalcMaterialFreq(frequency)
     SelFreq=MatFreq[frequency]
@@ -174,13 +175,16 @@ def GetSmallestSOS(frequency,bShear=False):
     for k in SelFreq:
         if  SelFreq[k][1]<SoS:
             SoS=SelFreq[k][1]
-        if SelFreq[k][2]>0 and SelFreq[k][2] < SoS:
+        if not bLongitudinalOnly and SelFreq[k][2]>0 and SelFreq[k][2] < SoS:
             SoS=SelFreq[k][2]
     
-    if bShear:
+    if bShear and not bLongitudinalOnly:
         SoS=np.min([SoS,DensityToSSoSPichardo(1000.0)])
     print('GetSmallestSOS',SoS)
     return SoS
+
+def GetGridSOS(frequency,GridSoSBasis='shear'):
+    return GetSmallestSOS(frequency,bShear=True,bLongitudinalOnly=(GridSoSBasis==GRID_SOS_LONGITUDINAL))
 
 def LLSoSITRUST(density):
     return density*1.33 + 167  #
@@ -1286,7 +1290,7 @@ def CreateMaterialMaps(N1,N2,N3,
     return MaterialMap,MaterialMapRef,MaterialMapNoCT,SubAirRegions
 
 
-def OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly):
+def OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly,speedtag=''):
     #this create a centralized filenaming of output files that can be used in GUI and in the simulations
     if bWaterOnly:
         waterPrefix='Water_'
@@ -1297,7 +1301,7 @@ def OutputFileNames(MASKFNAME,target,Frequency,PPW,extrasuffix,bWaterOnly):
     fstr='_%ikHz_' %(int(Frequency/1e3))
     ppws='%iPPW_' % PPW
     
-    outName=target+fstr+ppws+extrasuffix
+    outName=target+fstr+ppws+speedtag+extrasuffix
     CPREFIX = bdir+os.sep+outName+waterPrefix
     OUT_FNAMES={}
     OUT_FNAMES['outName']=outName

@@ -1109,7 +1109,7 @@ class RunCombineTrajectories(QObject):
                                 transformed_water.append(pcomplex)
 
             #
-            MaskInput=nibabel.load(self._MainApp._prefix_path[0]+'BabelViscoInput.nii.gz')
+            MaskInput=nibabel.load(self._MainApp._mask_prefix_path[0]+'BabelViscoInput.nii.gz')
             MaskMerged=processing.resample_from_to(MaskInput,MergedNifti,order=0,cval=0)
             #we orient data to match convention used later on
             MaskData=np.transpose(MaskMerged.get_fdata().astype(np.uint32),[2,0,1])
@@ -1121,14 +1121,14 @@ class RunCombineTrajectories(QObject):
             AirRegions=None
             print('prepating material properties')
             if AcOptions['bUseCT']:
-                CtData=nibabel.load(self._MainApp._prefix_path[0]+'CT.nii.gz')
+                CtData=nibabel.load(self._MainApp._mask_prefix_path[0]+'CT.nii.gz')
                 CtData=processing.resample_from_to(CtData,MergedNifti,order=0,cval=0)
                 CtData=np.transpose(CtData.get_fdata(),[2,0,1])
-                AllBoneHU = np.load(self._MainApp._prefix_path[0]+'CT-cal.npz')['UniqueHU']
+                AllBoneHU = np.load(self._MainApp._mask_prefix_path[0]+'CT-cal.npz')['UniqueHU']
 
                 AIRMASK=None
                 if AcOptions['bExtractAirRegions']:
-                    AIRMASK=nibabel.load(self._MainApp._prefix_path[0]+'AirRegions.nii.gz')
+                    AIRMASK=nibabel.load(self._MainApp._mask_prefix_path[0]+'AirRegions.nii.gz')
                     AIRMASK=processing.resample_from_to(AIRMASK,MergedNifti,order=0,cval=0)
                     AIRMASK=np.transpose(AIRMASK.get_fdata(),[2,0,1])
 

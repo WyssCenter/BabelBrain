@@ -108,7 +108,51 @@ class InOutputWrapper(object):
         except AttributeError:
             pass
 
-def GetThermalOutName(InputPData,DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repetitions):
+DEFAULT_BHTE_DT=0.01
+MIN_BHTE_DT=0.01
+MAX_BHTE_DT=0.1
+
+def ValidateBHTEdt(dt):
+    dt=float(dt)
+    if not (MIN_BHTE_DT <= dt <= MAX_BHTE_DT):
+        raise ValueError('BHTE time step must be between %g and %g s, got %g' % (MIN_BHTE_DT,MAX_BHTE_DT,dt))
+    return round(dt,3)
+
+def CheckDurationsMultipleOfDt(dt,**durations):
+    for name,value in durations.items():
+        nsteps=value/dt
+        if abs(nsteps-round(nsteps))>1e-6:
+            raise ValueError('%s (%g s) is not a multiple of the BHTE time step (%g s); use a time step that divides it' % (name,value,dt))
+
+def CheckEffectiveDutyCycle(DutyCycle,NCyclesOn,NCyclesOff,tolerance=0.02):
+    EffectiveDutyCycle=NCyclesOn/(NCyclesOn+NCyclesOff)
+    print('Requested and effective duty cycle with BHTE time step',DutyCycle,EffectiveDutyCycle)
+    if abs(EffectiveDutyCycle-DutyCycle)>tolerance*DutyCycle:
+        raise ValueError('The BHTE time step gives an effective duty cycle of %f instead of %f; use a smaller time step' % (EffectiveDutyCycle,DutyCycle))
+    return EffectiveDutyCycle
+
+def BHTEdtTag(dt):
+    if round(float(dt),6)==DEFAULT_BHTE_DT:
+        return ''
+    return '-dt%.3fs' % float(dt)
+
+def GetMonitoringFactor(dt,TotalDurationSteps):
+    nFactorMonitoring=int(50e-3/dt)
+    if nFactorMonitoring==0:
+        nFactorMonitoring=1
+    if nFactorMonitoring > TotalDurationSteps:
+        nFactorMonitoring=1
+    return nFactorMonitoring
+
+def BHTEStabilityNumber(MaterialList,SpatialStep,dt):
+    n=min(len(MaterialList['Conductivity']),len(MaterialList['Density']),len(MaterialList['SpecificHeat']))
+    k=np.asarray(MaterialList['Conductivity'],dtype=np.float64)[:n]
+    rho=np.asarray(MaterialList['Density'],dtype=np.float64)[:n]
+    c=np.asarray(MaterialList['SpecificHeat'],dtype=np.float64)[:n]
+    valid=(rho>0)&(c>0)
+    return float(np.max(k[valid]/(rho[valid]*c[valid])))*dt/SpatialStep**2
+
+def GetThermalOutName(InputPData,DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repetitions,BHTEdt=DEFAULT_BHTE_DT):
     '''
     Generate a standardized output filename for thermal simulation results.
 
@@ -128,12 +172,15 @@ def GetThermalOutName(InputPData,DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repe
         Pulse repetition frequency (Hz).
     Repetitions : int
         Number of repetitions.
+    BHTEdt : float, optional
+        BHTE time step (s); a non-default value is added to the file name.
 
     Returns
     -------
     str
         Output filename for thermal simulation results.
     '''
+    dttag=BHTEdtTag(BHTEdt)
     if DurationUS>=1 and DurationOff>=1:
         suffix = '-ThermalField-Duration-%i-DurationOff-%i-DC-%i-Isppa-%2.1fW-PRF-%iHz' % (DurationUS,DurationOff,DutyCycle*1000,Isppa,PRF)
     else:
@@ -142,9 +189,9 @@ def GetThermalOutName(InputPData,DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repe
         suffix+='-%iReps' % (Repetitions)
     if '__Steer_X' in InputPData:
         #we check if this a case for multifocal delivery
-        return InputPData.split('__Steer_X')[0]+'_DataForSim'+suffix
+        return InputPData.split('__Steer_X')[0]+'_DataForSim'+dttag+suffix
     else:
-        return InputPData.split('.h5')[0]+suffix
+        return InputPData.split('.h5')[0]+dttag+suffix
 
 def AnalyzeLosses(pAmp,MaterialMap,LocIJK,Input,
                   MaterialList,pAmpWater,Isppa,
@@ -659,7 +706,8 @@ def CalculateTemperatureEffects(InputPData,
                                 TxSystem='',
                                 prevSimulationResultsFile='',
                                 bMergedSimulation=False,
-                                MergedPressureRatio=[]
+                                MergedPressureRatio=[],
+                                BHTEdt=DEFAULT_BHTE_DT
                                 ):
 
     '''
@@ -717,15 +765,18 @@ def CalculateTemperatureEffects(InputPData,
         Indicates we are running a merged simulation, file will have extra fields to combine results (default is False).
     MergedPressureRatio=list, optional.
         User-defined list of float (as many as trajectories) used to calculate adjusted pressure fields
+    BHTEdt=float, optional.
+        BHTE time step in s (default is 0.01, maximum 0.1); a non-default value is added to the output file name.
     Returns
     -------
     str
         Output filename for saved results.
     '''
+    BHTEdt=ValidateBHTEdt(BHTEdt)
     if type(InputPData) is str:    
-        outfname=GetThermalOutName(InputPData,DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repetitions)
+        outfname=GetThermalOutName(InputPData,DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repetitions,BHTEdt)
     else:
-        outfname=GetThermalOutName(InputPData[0],DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repetitions)
+        outfname=GetThermalOutName(InputPData[0],DurationUS,DurationOff,DutyCycle,Isppa,PRF,Repetitions,BHTEdt)
         if len(InputPData)==1:
             #we simplify if we only have a single file in the list
             InputPData=InputPData[0]
@@ -739,7 +790,11 @@ def CalculateTemperatureEffects(InputPData,
         if isfile(outfname+'.h5'):
             print('skipping', outfname)
             return outfname
-    dt=0.01
+    dt=BHTEdt
+    print('BHTE time step',dt)
+    if dt!=DEFAULT_BHTE_DT:
+        CheckDurationsMultipleOfDt(dt,DurationUS=DurationUS,DurationOff=DurationOff,
+                                   PauseBetweenGroupedSonications=PauseBetweenGroupedSonications)
     
     AirMask = None
     if sel_p=='p_amp':
@@ -818,6 +873,8 @@ def CalculateTemperatureEffects(InputPData,
                     break
                 DurationCalculations+=0.1
             NCyclesOff=int(DurationCalculations/dt)-NCyclesOn
+        if dt!=DEFAULT_BHTE_DT:
+            CheckEffectiveDutyCycle(DutyCycle,NCyclesOn,NCyclesOff)
         assert(NCyclesOn>0)
         assert(NCyclesOff>0 )
         
@@ -935,19 +992,27 @@ def CalculateTemperatureEffects(InputPData,
     SaveDict={}
     SaveDict['MaterialList']=MaterialList
     
-    nFactorMonitoring=int(50e-3/dt) # we just track every 50 ms
-    if nFactorMonitoring==0:
-        nFactorMonitoring=1
     TotalDurationSteps=int((DurationUS+.001)/dt)
-    nStepsOn=int(DurationUS/dt) 
-    if nFactorMonitoring > TotalDurationSteps:
-        nFactorMonitoring=1 #in the weird case TotalDurationSteps is less than 50 ms
+    if dt==DEFAULT_BHTE_DT:
+        nStepsOn=int(DurationUS/dt) 
+    else:
+        nStepsOn=int(round(DurationUS/dt))
+    nFactorMonitoring=GetMonitoringFactor(dt,TotalDurationSteps)
     TotalDurationStepsOff=int((DurationOff+.001)/dt)
-    TotalDurationBetweenGroups=int(PauseBetweenGroupedSonications/dt)
+    if dt==DEFAULT_BHTE_DT:
+        TotalDurationBetweenGroups=int(PauseBetweenGroupedSonications/dt)
+    else:
+        TotalDurationBetweenGroups=int(round(PauseBetweenGroupedSonications/dt))
 
     xf=Input['x_vec']
     yf=Input['y_vec']
     zf=Input['z_vec']
+
+    if dt!=DEFAULT_BHTE_DT:
+        StabilityNumber=BHTEStabilityNumber(MaterialList,float(np.abs(xf[1]-xf[0])),dt)
+        print('BHTE stability number (must be below 1/6)',StabilityNumber)
+        if StabilityNumber>=1/6:
+            raise ValueError('BHTE time step %g s is too large for a %g mm grid (stability number %f >= 1/6); use a smaller time step' % (dt,np.abs(xf[1]-xf[0])*1e3,StabilityNumber))
 
     LocIJK=Input['TargetLocation'].flatten()
     IdRegionBenchmark=[]

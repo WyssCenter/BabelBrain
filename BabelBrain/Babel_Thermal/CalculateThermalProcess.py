@@ -99,6 +99,8 @@ def CalculateThermalProcess(queueMsg,case,AllDC_PRF_Duration,ExtraData,**kargs):
             kargsSub['TxSystem']=kargs['TxSystem']
             kargsSub['bMergedSimulation']=kargs['bMergedSimulation']
             kargsSub['MergedPressureRatio']=kargs['MergedPressureRatio']
+            if 'BHTEdt' in kargs:
+                kargsSub['BHTEdt']=kargs['BHTEdt']
             if not bFirstCombination and kargs['bConcatenateSimulations']: #we concatenate sim results
                 kargsSub['prevSimulationResultsFile']=prevSimulationResultsFile
 

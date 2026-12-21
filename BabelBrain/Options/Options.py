@@ -24,6 +24,9 @@ from Telemetry.TelemetryConsentDialog import (TELEMETRY_OFF,
 #     pyside2-uic form.ui -o ui_form.py
 from .ui_form import Ui_Dialog
 from Utils.paths import bundle_root
+from Utils.speed_options import (DEFAULT_ALPHA_CFL, DEFAULT_BHTE_DT, DEFAULT_GRID_SOS_BASIS,
+                                 GRID_SOS_LONGITUDINAL, GRID_SOS_SHEAR, MAX_ALPHA_CFL,
+                                 MAX_BHTE_DT, MIN_ALPHA_CFL, MIN_BHTE_DT)
 
 def plantus_bundled_path():
     """Absolute path to the PlanTUS tool bundled with BabelBrain.
@@ -114,6 +117,9 @@ class OptionalParams(object):
         self._DefaultAdvanced['HomogenousMediumValues']['InitTemperature'] = 37.0
         self._DefaultAdvanced['bForceNoAbsorptionSkullScalp']=False
         self._DefaultAdvanced['TelemetryLevel']=TELEMETRY_OFF
+        self._DefaultAdvanced['GridSoSBasis']=DEFAULT_GRID_SOS_BASIS
+        self._DefaultAdvanced['AlphaCFL']=DEFAULT_ALPHA_CFL
+        self._DefaultAdvanced['BHTEdt']=DEFAULT_BHTE_DT
         self._DefaultAdvanced['TxOptimizedWeights']={}
         for tx in AllTransducers:
             self._DefaultAdvanced['TxOptimizedWeights'][tx]=''
@@ -172,6 +178,7 @@ class AdvancedOptions(QDialog):
         super().__init__(parent)
         self.ui = Ui_Dialog()
         self.ui.setupUi(self)
+        self._AddSpeedTab()
         # Apply the shared compact app style on top of the .ui layout.
         from GUIComponents.AppStyle import app_qss, apply_native_spinbox_style
         self.setStyleSheet(app_qss(self))
@@ -487,10 +494,50 @@ class AdvancedOptions(QDialog):
         self.ui.HomogenousInitTempSpinBox.setValue(values.HomogenousMediumValues['InitTemperature'])
         self.ui.bForceNoAbsorptionSkullScalpcheckBox.setChecked(values.bForceNoAbsorptionSkullScalp)
         self._telemetryWidget.set_level(values.TelemetryLevel)
+        self._GridSoSBasisComboBox.setCurrentIndex(max(0,self._GridSoSBasisComboBox.findData(values.GridSoSBasis)))
+        self._AlphaCFLSpinBox.setValue(values.AlphaCFL)
+        self._BHTEdtSpinBox.setValue(values.BHTEdt)
         if self._TxSystem in ['CTX_500', 'CTX_250', 'CTX_250_2ch', 'DPX_500', 'DPXPC_300', 'R15287', 'R15473']:
             self.ui.TxWeightLabel.setText("Optimized Weights for Transducer: " +  self._TxSystem)
         self.ui.TxOptimizedWeightsLineEdit.setText(values.TxOptimizedWeights[self._TxSystem])
         
+    def _AddSpeedTab(self):
+        from PySide6.QtWidgets import QDoubleSpinBox, QFormLayout
+        tab = QWidget()
+        lay = QVBoxLayout(tab)
+        lay.setContentsMargins(12, 12, 12, 12)
+        info = QLabel('Options that trade accuracy for speed. The defaults give standard BabelBrain results. '
+                      'Results computed with other values are saved under file names tagged with these settings. '
+                      'Changes apply from the next Step 1 run.')
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        form = QFormLayout()
+        self._GridSoSBasisComboBox = QComboBox(tab)
+        self._GridSoSBasisComboBox.addItem('Shear speed of sound (default)', GRID_SOS_SHEAR)
+        self._GridSoSBasisComboBox.addItem('Longitudinal speed of sound (CT/ZTE/PETRA only)', GRID_SOS_LONGITUDINAL)
+        self._GridSoSBasisComboBox.setToolTip('Speed of sound used with the points per wavelength to size the grid. '
+                                              'Longitudinal gives a coarser, faster grid; it only applies to inputs '
+                                              'whose skull model has no shear (CT, ZTE, PETRA, density).')
+        form.addRow('Grid sizing basis', self._GridSoSBasisComboBox)
+        self._AlphaCFLSpinBox = QDoubleSpinBox(tab)
+        self._AlphaCFLSpinBox.setDecimals(2)
+        self._AlphaCFLSpinBox.setRange(MIN_ALPHA_CFL, MAX_ALPHA_CFL)
+        self._AlphaCFLSpinBox.setSingleStep(0.05)
+        self._AlphaCFLSpinBox.setToolTip('CFL factor of the acoustic (FDTD) time step. %.1f is the default; '
+                                         'larger values use fewer time steps.' % DEFAULT_ALPHA_CFL)
+        form.addRow('FDTD CFL factor', self._AlphaCFLSpinBox)
+        self._BHTEdtSpinBox = QDoubleSpinBox(tab)
+        self._BHTEdtSpinBox.setDecimals(3)
+        self._BHTEdtSpinBox.setRange(MIN_BHTE_DT, MAX_BHTE_DT)
+        self._BHTEdtSpinBox.setSingleStep(0.01)
+        self._BHTEdtSpinBox.setSuffix(' s')
+        self._BHTEdtSpinBox.setToolTip('Time step of the thermal (BHTE) simulation. %.2f s is the default; '
+                                       'larger values are faster.' % DEFAULT_BHTE_DT)
+        form.addRow('Thermal time step', self._BHTEdtSpinBox)
+        lay.addLayout(form)
+        lay.addStretch(1)
+        self.ui.tabWidget.addTab(tab, 'Speed')
+
     @Slot()
     def ResetToDefaults(self):
         self.SetValues(self.defaultValues)
@@ -548,6 +595,13 @@ class AdvancedOptions(QDialog):
         self.NewValues.bForceNoAbsorptionSkullScalp=self.ui.bForceNoAbsorptionSkullScalpcheckBox.isChecked()
         self.NewValues.TxOptimizedWeights[self._TxSystem] = self.ui.TxOptimizedWeightsLineEdit.text()
         self.NewValues.TelemetryLevel = self._telemetryWidget.selected_level()
+        self.NewValues.GridSoSBasis = self._GridSoSBasisComboBox.currentData()
+        self.NewValues.AlphaCFL = round(self._AlphaCFLSpinBox.value(),2)
+        self.NewValues.BHTEdt = round(self._BHTEdtSpinBox.value(),3)
+        if self.NewValues.GridSoSBasis==GRID_SOS_LONGITUDINAL and not self.parent().Config.get('bUseCT',False):
+            QMessageBox.warning(self,'Grid sizing',
+                                'Longitudinal grid sizing only applies to CT, ZTE, PETRA or density inputs. '
+                                'With the current T1W-only input the grid is sized from the shear speed of sound.')
 
         self.accept()
 
